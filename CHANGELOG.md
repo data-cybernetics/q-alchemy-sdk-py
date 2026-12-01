@@ -8,6 +8,13 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- PennyLane: `QAlchemyStatePreparation` and `AmplitudeEmbedding` work with
+  PennyLane 0.46, which removes the operator `id` argument (released so far only
+  as a pre-release, which raised `TypeError` on construction). The `id` is passed
+  on only to PennyLane versions that accept it; a non-`None` id given to a newer
+  version is ignored with a warning.
 ### Added
 
 - `OptParams.job_submission_retry_timeout_sec` (default 1800). State preparation
