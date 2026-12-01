@@ -9,8 +9,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import datetime
-import hashlib
 from typing import List
 
 import numpy as np
@@ -49,7 +47,12 @@ class QAlchemyInitialize(Instruction):
                 Default ``0.0``, an exact preparation.
 
             basis_gates: list of str
-                Gate set the returned circuit is transpiled to. Default ``["u", "cx"]``.
+                Gate names used to transpile the returned circuit for all three
+                methods, without physical placement or routing. Under ``AUTO``
+                this basis also governs candidate comparison. Explicit Hierarchical
+                and Iterative requests receive final ProCon transpilation at
+                optimization level 1. Default ``["u", "cx"]``. The SDK accepts
+                gate names, not backend or Target objects.
 
             initialization_method: InitializationMethods
                 Which algorithm builds the circuit. Default ``InitializationMethods.AUTO``.
@@ -62,9 +65,11 @@ class QAlchemyInitialize(Instruction):
             See ``OptParams`` for the rest.
         """
         if issparse(params):
+            params = params.copy()
             num_qubits = int(np.ceil(np.log2(params.shape[0]*params.shape[1])))
         elif isinstance(params, (Statevector, List, np.ndarray)):
-            params = np.asarray(params, dtype=complex).tolist()
+            # Own the input without expanding every amplitude into a Python object.
+            params = np.array(params, dtype=complex, copy=True)
             num_qubits = int(np.ceil(np.log2(len(params))))
         else:
             raise TypeError("params type not recognized")
@@ -77,20 +82,38 @@ class QAlchemyInitialize(Instruction):
         else:
             self.opt_params = OptParams(**opt_params)
 
-        self.client = create_client(self.opt_params)
+        # Built lazily: constructing the instruction (to draw or transpile a
+        # circuit) must not require an API key or open a connection pool.
+        self._client = None
 
         if label is None:
             label = "QAl"
 
         super().__init__("q-alchemy", num_qubits, 0, params=params, label=label)
-        if self.opt_params.assign_data_hash:
-            self.param_hash = hashlib.md5(np.asarray(self.params).tobytes()).hexdigest()
-        else:
-            self.param_hash = datetime.datetime.utcnow().timestamp()
+
+    @property
+    def client(self):
+        """HTTP client for this instruction, created on first use."""
+        if self._client is None:
+            self._client = create_client(self.opt_params)
+        return self._client
+
+    def close(self) -> None:
+        """Release the HTTP connection pool held by this instruction."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def _define(self):
         # need to unbox params again.
-        qasm, summary = q_alchemy_as_qasm(self.params[0], self.opt_params, self.client, return_summary=True)
+        try:
+            qasm, summary = q_alchemy_as_qasm(
+                self.params[0], self.opt_params, self.client, return_summary=True
+            )
+        finally:
+            # One definition per instruction; do not hold the pool open for the
+            # lifetime of the circuit.
+            self.close()
         if self.opt_params.use_qasm3:
             qc = qasm3.loads(qasm)
         else:
@@ -100,7 +123,7 @@ class QAlchemyInitialize(Instruction):
 
 def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np.ndarray | sparray] | sparray,
                          labels: list[str] = [],
-                         opt_params: dict | OptParams | None = None) -> list[Gate | None]:
+                         opt_params: dict | OptParams | None = None) -> list[Gate]:
     """
     Submit a batch of state vectors to QAlchemy, and return a list of initialization Gates.
 
@@ -110,22 +133,15 @@ def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np
         opt_params (dict | OptParams | None): Optional parameters; see OptParams for details.
 
     Returns:
-        list[Gate | None]: A list of labeled initialization circuits, one for each state. A state that
-            could not be prepared is None, and the rest of the batch is still returned; the reason is
-            logged as a warning.
+        list[Gate]: A list of labeled initialization circuits, one for each state.
     """
     if isinstance(state_vectors, List):
         # avoid expanding sparse matrices!
         params = [(sv if issparse(sv) else np.asarray(sv, dtype=complex)) for sv in state_vectors]
         num_states = len(params)
-        if issparse(params[0]):
-            num_qubits = int(np.ceil(np.log2(params[0].size))) # size = shape[0] * shape[1]
-        else:
-            num_qubits = int(np.ceil(np.log2(len(params[0]))))
     elif issparse(state_vectors):
         params = state_vectors
         num_states = params.shape[0]
-        num_qubits = int(np.ceil(np.log2(params.shape[1])))
     else:
         raise TypeError(f"state_vectors has unexpected type: {type(state_vectors)}")
         
@@ -147,15 +163,12 @@ def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np
     #     param_hash = datetime.datetime.utcnow().timestamp()
 
     qasm_list, summary_list = q_alchemy_as_qasm_parallel_states(
-        state_vector=params, opt_params=opt_params, num_qubits=num_qubits, client=None, return_summary=True)
-    def to_gate(qasm: str | None, summary: dict, label: str) -> Gate | None:
-        if qasm is None:  # this state failed; its summary says why
-            return None
-        if opt_params.use_qasm3:
-            qc = qasm3.loads(qasm)
-        else:
-            qc = QuantumCircuit.from_qasm_str(qasm)
+        state_vector=params, opt_params=opt_params, client=None, return_summary=True)
+    if opt_params.use_qasm3:
+        qcs = [qasm3.loads(qasm) for qasm in qasm_list]
+    else:
+        qcs = [QuantumCircuit.from_qasm_str(qasm) for qasm in qasm_list]
+        for qc, summary in zip(qcs, summary_list):
             qc.global_phase = summary["global_phase"]
-        return qc.to_gate(label=label)
-
-    return [to_gate(qasm, summary, label) for qasm, summary, label in zip(qasm_list, summary_list, labels)]
+    gates = [qc.to_gate(label=label) for qc, label in zip(qcs, labels)]
+    return gates

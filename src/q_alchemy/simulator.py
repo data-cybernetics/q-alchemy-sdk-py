@@ -2,7 +2,7 @@
 
 The Q-Alchemy simulator (``q-alchemy-simulator``) is deployed as a pinexq ProCon
 that exposes eighteen ProcessingSteps — three capabilities, each in three circuit
-input forms, each once on the Medium preset and once, suffixed ``_enterprise``,
+input forms, each once on the Large preset and once, suffixed ``_enterprise``,
 on the XLarge preset for the enterprise plan:
 
 ============================  ===================  ===================  ================
@@ -27,7 +27,7 @@ without touching the job-management API directly::
     sim = SparseSimulator()                     # reads Q_ALCHEMY_API_KEY from env
     print(sim.counts(qc, shots=2048).counts)    # {'00': ..., '11': ...}
     print(sim.sparse_statevector(qc).amplitudes_dict())
-    print(sim.tomography(qc).state_fidelity)    # ~1.0 vs the dense reference
+    print(sim.tomography(qc).purity)            # ~1.0 for the Bell state
 
 The circuit input form is chosen automatically (small circuits go inline as
 OpenQASM 2, larger ones are uploaded as QPY WorkData); override it with
@@ -45,8 +45,11 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
-from dataclasses import dataclass, field, fields
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from typing import Any, Literal, Sequence
 
@@ -61,7 +64,15 @@ from pinexq.client.job_management.model import InputDataSlotParameter, JobStates
 
 # Reuse the SDK's existing job-management plumbing so simulator jobs behave
 # exactly like the rest of the SDK (auth, retries, step lookup + caching).
-from q_alchemy.initialize import allow_deletion, create_client, delete_job_with_data, find_processing_step
+from q_alchemy.initialize import (
+    JobSetupError,
+    allow_deletion,
+    create_client,
+    create_job_rapidly,
+    delete_job_with_data,
+    find_processing_step,
+)
+from q_alchemy.utils import nonnegative_integer
 
 Capability = Literal["counts", "sparse_statevector", "tomography"]
 InputForm = Literal["auto", "qasm_string", "qasm_file", "qpy"]
@@ -71,12 +82,37 @@ Circuit = Any  # qiskit.QuantumCircuit (imported lazily) or an OpenQASM 2 string
 # Grant (from the caller's UserGrants) that unlocks the XLarge enterprise tier.
 ENTERPRISE_GRANT = "plan:enterprise"
 
+
+class PlanLookupError(RuntimeError):
+    """The caller's plan could not be read, so the simulator tier is unknown."""
+
 # Return-WorkData alias produced by each capability (matches the ProCon).
 _OUTPUT_ALIAS: dict[str, str] = {
     "counts": "counts.json",
     "sparse_statevector": "sparse_statevector.json",
     "tomography": "tomography.json",
 }
+
+LOG = logging.getLogger(__name__)
+
+
+def _delete_unused_upload(work_data: WorkDataLink) -> None:
+    """Best-effort removal of an uploaded circuit that no job references."""
+    try:
+        hco = work_data.navigate()
+        if hco.delete_action.is_available():
+            hco.delete_action.execute()
+    except Exception:
+        LOG.warning("Could not delete unused simulator upload %s.", work_data.get_url(), exc_info=True)
+
+
+def _check_dense_limit(num_qubits: int, max_dense_qubits: int) -> None:
+    nonnegative_integer(max_dense_qubits, "max_dense_qubits")
+    if num_qubits > max_dense_qubits:
+        raise ValueError(
+            f"Dense export requires {num_qubits} qubits, exceeding max_dense_qubits="
+            f"{max_dense_qubits}; use the sparse result or explicitly raise the limit."
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -91,17 +127,18 @@ class SimulatorParams:
     """
 
     api_key: str = field(
-        default_factory=lambda: os.getenv("Q_ALCHEMY_API_KEY") or os.getenv("PINEXQ_API_KEY")
+        default_factory=lambda: os.getenv("Q_ALCHEMY_API_KEY") or os.getenv("PINEXQ_API_KEY"),
+        repr=False,
     )
     host: str = field(default_factory=lambda: os.getenv("Q_ALCHEMY_HOST", "jobs.api.q-alchemy.com"))
     schema: str = field(default="https")
-    added_headers: dict[str, str] = field(default_factory=dict)
+    added_headers: dict[str, str] = field(default_factory=dict, repr=False)
     job_completion_timeout_sec: int | None = field(default=300)
     job_tags: list[str] = field(default_factory=list)
     remove_data: bool = field(default=True)
     #: Resource tier. "auto" picks the enterprise (XLarge) functions when the
-    #: caller's plan allows it, else the standard (Medium) ones. "standard" is
-    #: always available — an enterprise caller may opt down to Medium — while
+    #: caller's plan allows it, else the standard (Large) ones. "standard" is
+    #: always available — an enterprise caller may opt down to Large — while
     #: "enterprise" is rejected up front without the plan.
     tier: Tier = field(default="auto")
     #: Circuits with at most this many qubits default to the inline QASM form.
@@ -116,14 +153,26 @@ class SimulatorParams:
 
 
 def _populate_params(params: "SimulatorParams | dict | None", **kwargs) -> SimulatorParams:
+    """Return a private ``SimulatorParams``; the caller's object is never modified.
+
+    A mapping may carry keys shared with other SDK params (they are ignored, as
+    in :meth:`SimulatorParams.from_dict`), but keyword overrides must name
+    ``SimulatorParams`` fields: a misspelled option raises ``TypeError``.
+    """
     if params is None:
-        params = SimulatorParams()
-    elif isinstance(params, dict):
-        params = SimulatorParams.from_dict(params)
-    for attr, value in kwargs.items():
-        if hasattr(params, attr):
-            setattr(params, attr, value)
-    return params
+        resolved = SimulatorParams()
+    elif isinstance(params, SimulatorParams):
+        resolved = deepcopy(params)
+    elif isinstance(params, Mapping):
+        resolved = SimulatorParams.from_dict(params)
+    else:
+        raise TypeError("params must be SimulatorParams, a mapping, or None")
+    if kwargs:
+        unknown = sorted(set(kwargs) - {f.name for f in fields(SimulatorParams)})
+        if unknown:
+            raise TypeError(f"Unknown simulator option(s): {', '.join(unknown)}")
+        resolved = replace(resolved, **kwargs)
+    return resolved
 
 
 # --------------------------------------------------------------------------- #
@@ -151,9 +200,10 @@ class CountsResult:
 class SparseStatevectorResult:
     """Sparse state-vector: only the amplitudes above the simulator's ``1e-10`` cutoff.
 
-    Exact unless the run set ``max_nnz``: the simulator then keeps only the
-    ``max_nnz`` largest amplitudes after every gate and renormalises them, and
-    nothing here marks that the state was truncated.
+    With the compressed simulator runtime, a positive ``max_nnz`` caps each
+    independent state block. The exported ``nnz`` can exceed that cap when
+    several blocks are combined. ``0`` imposes no amplitude-count cap.
+    Inspect ``raw['simulation_metadata']`` for capping and pruning statistics.
     """
 
     num_qubits: int
@@ -230,8 +280,13 @@ class SparseStatevectorResult:
 
         return convert_sparse_coo_to_arrow(self.to_coo())
 
-    def to_dense(self) -> np.ndarray:
-        """Materialize the full dense statevector (``2**num_qubits`` complex)."""
+    def to_dense(self, *, max_dense_qubits: int = 26) -> np.ndarray:
+        """Materialize the dense vector, rejecting sizes above the explicit limit.
+
+        The default permits at most 26 qubits (1 GiB of complex128 amplitudes).
+        Raise the limit only when the caller has sufficient memory.
+        """
+        _check_dense_limit(self.num_qubits, max_dense_qubits)
         vector = np.zeros(2 ** self.num_qubits, dtype=complex)
         vector[self.qiskit_indices()] = self.amplitudes
         return vector
@@ -239,12 +294,12 @@ class SparseStatevectorResult:
 
 @dataclass
 class TomographyResult:
-    """Exact simulator-state analysis (not measurement-based tomography).
+    """Analysis of the simulated state (not measurement-based tomography).
 
     ``state`` is the reconstructed density matrix (full, or the reduced
     subsystem selected by ``measurement_indices``) as a complex ``ndarray``, when
-    one was materialized. ``state_fidelity`` is the fidelity against Qiskit's
-    dense ``Statevector`` reference, reported for the small full-state case.
+    one was materialized. Analysis uses the Q-Alchemy simulator's state without
+    running a Qiskit reference simulation.
     """
 
     num_qubits: int
@@ -253,7 +308,6 @@ class TomographyResult:
     state: np.ndarray | None
     state_is_reduced: bool | None
     purity: float | None
-    state_fidelity: float | None
     raw: dict
 
     @classmethod
@@ -271,7 +325,6 @@ class TomographyResult:
             state=state,
             state_is_reduced=raw.get("state_is_reduced"),
             purity=raw.get("purity"),
-            state_fidelity=raw.get("state_fidelity"),
             raw=raw,
         )
 
@@ -342,9 +395,27 @@ class SparseSimulator:
             )
         # create_client only reads api_key/added_headers/schema/host/timeout, all
         # of which SimulatorParams provides.
+        self._owns_client = client is None
         self.client = client if client is not None else create_client(self.params)
         self._grants: list[str] | None = None  # cached UserGrants
         self._tier: str | None = None          # cached resolved tier
+
+    def close(self) -> None:
+        """Release the HTTP connection pool created by this simulator client.
+
+        A client passed in by the caller is left open: the simulator does not
+        own it. Calling this more than once is safe.
+        """
+
+        if self._owns_client and self.client is not None:
+            self.client.close()
+            self._owns_client = False
+
+    def __enter__(self) -> "SparseSimulator":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
     # -- plan / tier --------------------------------------------------------- #
     def user_grants(self) -> list[str]:
@@ -353,6 +424,8 @@ class SparseSimulator:
         Navigates the entry point to ``Info`` and returns the embedded
         ``CurrentUser.UserGrants`` (e.g. ``["plan:enterprise", ...]``). Returns
         ``[]`` if the API doesn't expose it, so detection degrades to standard.
+        Raises :class:`PlanLookupError` if the lookup fails; failures are not
+        cached.
         """
         if self._grants is None:
             self._grants = self._fetch_user_grants()
@@ -370,7 +443,7 @@ class SparseSimulator:
         and the two directions are not symmetric:
 
         * ``"standard"`` is always allowed. An enterprise caller opting down to
-          the Medium functions is a normal thing to want — smaller circuits do
+          the Large functions is a normal thing to want — smaller circuits do
           not need XLarge, and the standard tier is the cheaper path.
         * ``"enterprise"`` requires the plan. Without it the ProCon's grant
           check would refuse the job anyway, so refusing here turns a wasted
@@ -382,7 +455,7 @@ class SparseSimulator:
             if requested not in ("auto", "standard", "enterprise"):
                 raise ValueError(
                     f"Unknown tier {self.params.tier!r}. Use 'auto' (follow your "
-                    f"plan), 'standard' (Medium), or 'enterprise' (XLarge). "
+                    f"plan), 'standard' (Large), or 'enterprise' (XLarge). "
                     f"An unrecognized value used to fall through to the standard "
                     f"tier silently."
                 )
@@ -398,21 +471,44 @@ class SparseSimulator:
             self._tier = requested
         return self._tier
 
+    def _get_json_object(self, url: str) -> dict:
+        response = self.client.get(url)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a JSON object from {url}")
+        return data
+
     def _fetch_user_grants(self) -> list[str]:
+        """Read ``CurrentUser.UserGrants``.
+
+        ``[]`` means the API does not expose grants (no ``Info`` link or no
+        ``CurrentUser`` entity). A failed lookup -- network error, HTTP error
+        status, or a malformed response -- raises :class:`PlanLookupError`
+        instead, so a transient failure cannot silently move an enterprise
+        caller to the standard tier; nothing is cached and the next call retries.
+        """
         try:
-            entry = self.client.get("/api/EntryPoint").json()
+            entry = self._get_json_object("/api/EntryPoint")
             info_href = next(
-                (l["href"] for l in entry.get("links", []) if "Info" in (l.get("rel") or [])),
+                (link["href"] for link in entry.get("links") or []
+                 if "Info" in (link.get("rel") or [])),
                 None,
             )
             if not info_href:
                 return []
-            info = self.client.get(info_href).json()
-            for entity in info.get("entities", []):
+            info = self._get_json_object(info_href)
+            for entity in info.get("entities") or []:
                 if "CurrentUser" in (entity.get("rel") or []):
-                    return list((entity.get("properties") or {}).get("UserGrants", []))
-        except Exception:
-            return []
+                    grants = (entity.get("properties") or {}).get("UserGrants") or []
+                    if not isinstance(grants, list) or not all(isinstance(g, str) for g in grants):
+                        raise ValueError("UserGrants must be a list of strings")
+                    return list(grants)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise PlanLookupError(
+                "Could not read this API key's plan (UserGrants) to choose the simulator "
+                f"tier: {exc}. Pass tier='standard' to skip the plan lookup."
+            ) from exc
         return []
 
     # -- public capabilities ------------------------------------------------- #
@@ -445,10 +541,13 @@ class SparseSimulator:
     ) -> SparseStatevectorResult:
         """Export the sparse state-vector produced by ``circuit``.
 
-        ``max_nnz=0`` (the default) keeps every amplitude above ``1e-10``: exact,
-        but a state that is not sparse needs as much memory as the dense vector.
-        A positive ``max_nnz`` caps it, keeping the largest amplitudes and
-        renormalising after every gate, so the result becomes approximate.
+        ``max_nnz=0`` (the default) imposes no amplitude-count cap. The SDK
+        passes a positive value unchanged. The compressed runtime used by
+        adapter 0.3.9 keeps the largest amplitudes within each independent
+        block and renormalises them. The combined export can exceed the cap.
+        The flat runtime caps the whole state.
+        Inspect ``result.raw['simulation_metadata']`` for effective limits and
+        approximation statistics.
         """
         raw = self._run(
             "sparse_statevector",
@@ -494,6 +593,7 @@ class SparseSimulator:
         step = find_processing_step(self.client, function_name)
 
         input_data_slots = None
+        work_data = None
         if upload is not None:
             filename, payload, mediatype = upload
             work_data = self._upload(filename, payload, mediatype)
@@ -501,15 +601,23 @@ class SparseSimulator:
                 InputDataSlotParameter(Index=0, WorkDataUrls=[str(work_data.get_url())])
             ]
 
-        job = Job(self.client).create_and_configure_rapidly(
-            name=f"Simulator {function_name} ({datetime.now():%Y-%m-%d %H:%M:%S})",
-            tags=["SDK", "Simulator", capability] + list(self.params.job_tags),
-            processing_step_url=step.self_link(),
-            start=True,
-            parameters=json.dumps({**parameters, **extra_parameters}),
-            allow_output_data_deletion=True,
-            input_data_slots=input_data_slots,
-        )
+        try:
+            job = create_job_rapidly(
+                Job(self.client),
+                name=f"Simulator {function_name} ({datetime.now():%Y-%m-%d %H:%M:%S})",
+                tags=["SDK", "Simulator", capability] + list(self.params.job_tags),
+                processing_step_url=step.self_link(),
+                start=True,
+                parameters=json.dumps({**parameters, **extra_parameters}),
+                allow_output_data_deletion=True,
+                input_data_slots=input_data_slots,
+            )
+        except BaseException as exc:
+            # No job references the uploaded circuit unless PineXQ created one
+            # (JobSetupError); only then must the upload be kept.
+            if work_data is not None and self.params.remove_data and not isinstance(exc, JobSetupError):
+                _delete_unused_upload(work_data)
+            raise
 
         timeout = (
             self.params.job_completion_timeout_sec
@@ -518,10 +626,16 @@ class SparseSimulator:
         )
         try:
             job.wait_for_state(JobStates.completed, polling_interval_s=0.25, timeout_s=timeout)
-            return self._download_return(job, _OUTPUT_ALIAS[capability])
-        finally:
-            if self.params.remove_data:
+            result = self._download_return(job, _OUTPUT_ALIAS[capability])
+        except BaseException:
+            LOG.warning("Simulator execution or result retrieval failed; the PineXQ Job and WorkData were preserved")
+            raise
+        if self.params.remove_data:
+            try:
                 delete_job_with_data(job)
+            except Exception:
+                LOG.warning("Simulator result retrieved, but cleanup failed; returning the result", exc_info=True)
+        return result
 
     def _prepare_input(
         self, circuit: Circuit, input_form: InputForm
@@ -596,7 +710,8 @@ class SparseSimulator:
 def simulate_counts(circuit: Circuit, params: SimulatorParams | dict | None = None, **kwargs) -> CountsResult:
     """One-shot :meth:`SparseSimulator.counts` (see it for keyword options)."""
     run_kwargs = _split_run_kwargs(kwargs, SparseSimulator.counts)
-    return SparseSimulator(params, **kwargs).counts(circuit, **run_kwargs)
+    with SparseSimulator(params, **kwargs) as simulator:
+        return simulator.counts(circuit, **run_kwargs)
 
 
 def simulate_sparse_statevector(
@@ -604,7 +719,8 @@ def simulate_sparse_statevector(
 ) -> SparseStatevectorResult:
     """One-shot :meth:`SparseSimulator.sparse_statevector`."""
     run_kwargs = _split_run_kwargs(kwargs, SparseSimulator.sparse_statevector)
-    return SparseSimulator(params, **kwargs).sparse_statevector(circuit, **run_kwargs)
+    with SparseSimulator(params, **kwargs) as simulator:
+        return simulator.sparse_statevector(circuit, **run_kwargs)
 
 
 def simulate_tomography(
@@ -612,7 +728,8 @@ def simulate_tomography(
 ) -> TomographyResult:
     """One-shot :meth:`SparseSimulator.tomography`."""
     run_kwargs = _split_run_kwargs(kwargs, SparseSimulator.tomography)
-    return SparseSimulator(params, **kwargs).tomography(circuit, **run_kwargs)
+    with SparseSimulator(params, **kwargs) as simulator:
+        return simulator.tomography(circuit, **run_kwargs)
 
 
 def _split_run_kwargs(kwargs: dict, method) -> dict:
