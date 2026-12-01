@@ -18,7 +18,9 @@ from qiskit.circuit.instruction import Instruction
 from qiskit.quantum_info.states.statevector import Statevector
 from scipy.sparse import issparse, sparray
 
-from q_alchemy.initialize import q_alchemy_as_qasm, create_client, OptParams, q_alchemy_as_qasm_parallel_states
+from q_alchemy.initialize import (
+    BatchPartialFailure, q_alchemy_as_qasm, create_client, OptParams, q_alchemy_as_qasm_parallel_states,
+)
 
 
 class QAlchemyInitialize(Instruction):
@@ -134,6 +136,10 @@ def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np
 
     Returns:
         list[Gate]: A list of labeled initialization circuits, one for each state.
+
+    Raises:
+        BatchPartialFailure: some states could not be prepared. Its ``results``
+            holds the gates of the others (``None`` for the failed states).
     """
     if isinstance(state_vectors, List):
         # avoid expanding sparse matrices!
@@ -162,13 +168,22 @@ def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np
     # else:
     #     param_hash = datetime.datetime.utcnow().timestamp()
 
-    qasm_list, summary_list = q_alchemy_as_qasm_parallel_states(
-        state_vector=params, opt_params=opt_params, client=None, return_summary=True)
-    if opt_params.use_qasm3:
-        qcs = [qasm3.loads(qasm) for qasm in qasm_list]
-    else:
-        qcs = [QuantumCircuit.from_qasm_str(qasm) for qasm in qasm_list]
-        for qc, summary in zip(qcs, summary_list):
+    def to_gate(qasm: str | None, summary: dict, label: str) -> Gate | None:
+        if qasm is None:  # a failed state of a BatchPartialFailure
+            return None
+        if opt_params.use_qasm3:
+            qc = qasm3.loads(qasm)
+        else:
+            qc = QuantumCircuit.from_qasm_str(qasm)
             qc.global_phase = summary["global_phase"]
-    gates = [qc.to_gate(label=label) for qc, label in zip(qcs, labels)]
-    return gates
+        return qc.to_gate(label=label)
+
+    try:
+        qasm_list, summary_list = q_alchemy_as_qasm_parallel_states(
+            state_vector=params, opt_params=opt_params, client=None, return_summary=True)
+    except BatchPartialFailure as exc:
+        # Hand back gates, not QASM, for the states that worked.
+        raise exc.with_results(
+            [to_gate(qasm, summary, label) for qasm, summary, label in zip(exc.results, exc.summaries, labels)]
+        ) from None
+    return [to_gate(qasm, summary, label) for qasm, summary, label in zip(qasm_list, summary_list, labels)]

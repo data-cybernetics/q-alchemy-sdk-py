@@ -144,13 +144,13 @@ def test_mixed_batches_group_and_restore_original_order(monkeypatch):
                 labels.append('explicit-sparse')
             else:
                 labels.append('dense-positive' if row[0].real > 0 else 'dense-negative')
-        summaries = [{'label': label} for label in labels]
+        summaries = [{'status': 'OK', 'label': label} for label in labels]
         return (summaries[0], labels[0]) if len(labels) == 1 else (summaries, labels)
     monkeypatch.setattr(init, 'run_job', run)
     qasms, summaries = init.q_alchemy_as_qasm_parallel_states(targets, {}, client=Mock(), return_summary=True)
     expected = ['sparse-input', 'dense-positive', 'explicit-sparse', 'dense-negative']
     assert qasms == expected
-    assert summaries == [{'label': label} for label in expected]
+    assert summaries == [{'status': 'OK', 'label': label} for label in expected]
     assert len(uploads) == 3  # Distinct sparse dtypes must not be promoted.
     assert sum(isinstance(item, np.ndarray) for item in uploads) == 1
     assert sum(isinstance(item, (dict, list)) for item in uploads) == 2
