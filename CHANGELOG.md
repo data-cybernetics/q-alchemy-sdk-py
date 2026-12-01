@@ -8,12 +8,19 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+Aligns the SDK with the current Feasibility, Quantum I/O and state-preparation
+services, adds typed result, diagnostics and provenance reporting, and reports
+partially failed batches with the states that worked. **Contains breaking
+changes**; see *Removed* and the entries marked **Breaking**.
+
+Sparse states are now sent in the portable State JSON format, which needs a
+state-preparation step of 0.4.9 or newer (the hosted service runs a newer
+version). For an older deployment, set `OptParams(legacy_sparse_transport=True)`.
+
 ### Added
 
-- Provider-neutral execution receipts via `ExecutionResult.execution_provenance`
-  and `FeasibilityReport.execution_attempts`, including QPU submissions when the
-  selected computation is classical. Feasibility text summaries show provider IDs.
-  Older reports remain readable without receipts or provider dependencies.
 - `BatchPartialFailure`, raised by `q_alchemy_as_qasm_parallel_states`,
   `qiskit_batch_initialize` and `pennylane_batch_initialize` when some states of a
   batch cannot be prepared. Code that treats any failure as a failed batch keeps
@@ -23,14 +30,46 @@ Each release on GitHub has fuller notes.
   those states). Previously such a batch raised a `ValueError` without the
   results and left the job and its data on the platform. A batch job with failed
   states is now cleaned up like any other.
+- `State` inputs to `q_alchemy_as_qasm`, `q_alchemy_as_qasm_parallel` and
+  `q_alchemy_as_qasm_parallel_states`, including `State.sparse` for wide sparse
+  states. `State` keeps a floating amplitude dtype (`float32`, `float64`,
+  `complex64`, `complex128`; select one with `dtype=`), and preparation keeps it
+  in transport; payloads without a dtype still read as `complex128`.
+- `FeasibilityRequest(result_scope=ResultScope.ALL)` returns every retained
+  computation report as typed `ComputationResult` entries via
+  `FeasibilityReport.computation_results`. `require_computation_results()`
+  raises `ResultScopeUnavailableError`, carrying the report, when the service
+  did not apply the scope.
+- Optional typed `PerformanceDiagnostics` and `PerformanceSpan` contracts on
+  Feasibility and Quantum I/O reports (`report.performance`). Preserve worker
+  timings through parsing and serialization, with support for older reports that
+  omit timing fields. Documentation covers inclusive wall-time spans and saving
+  complete reports separately from client round-trip measurements.
+- Circuit-compression `diagnostics`, `effective_options` and
+  `component_versions` on `CircuitCompressionSummary`, shown in the Quantum I/O
+  and Feasibility text summaries. `ExperimentReport.circuit_complexity`.
+- Provider-neutral execution receipts via `ExecutionResult.execution_provenance`
+  and `FeasibilityReport.execution_attempts`, including QPU submissions when the
+  selected computation is classical. Feasibility text summaries show provider IDs.
+  Older reports remain readable without receipts or provider dependencies.
 
 ### Changed
 
+- **Breaking:** sparse states are sent to state preparation as State JSON
+  instead of sparse Parquet. This needs a state-preparation step of 0.4.9 or
+  newer; `OptParams(legacy_sparse_transport=True)` keeps Parquet for older ones
+  (it cannot represent 63 or more qubits). Dense NumPy and Parquet payloads are
+  still accepted by the new step.
+- **Breaking:** Feasibility evidence collection rejects a non-zero
+  `sparse_epsilon` or `final_sparse_epsilon` in `sparse_config` (exact sparse
+  references only; zero is still accepted), and `max_nnz` there: set the memory
+  budget with `classical_resources.available_memory_bytes` instead. The default
+  `sparse_config` is now empty.
 - `QAlchemyBackend.run()` now starts the remote simulation in a background
   thread, like Aer. `QAlchemyJob.status()` reports `QUEUED`/`RUNNING`/`DONE`/
   `ERROR`, `result(timeout=...)` and `wait_for_final_state()` work, and a failed
   job is re-raised on every `result()` call instead of being resubmitted.
-- Keyword overrides must name a real option: `q_alchemy_as_qasm*`,
+- **Breaking:** keyword overrides must name a real option: `q_alchemy_as_qasm*`,
   `SparseSimulator`, `QAlchemyBackend`/`QAlchemyProvider`, `QuantumIOService`
   and `FeasibilityService` raise `TypeError` for a misspelled option (e.g.
   `max_fidelity_los=`) instead of silently ignoring it. Passing simulator options
@@ -48,16 +87,29 @@ Each release on GitHub has fuller notes.
   Feasibility uploads now use strict JSON.
 - Single-state preparation rejects a length-1 vector (0 qubits), as it already
   did for a 0-qubit `State`.
-- `q_alchemy_as_qasm`, `q_alchemy_as_qasm_parallel` and each item given to
+- **Breaking:** `q_alchemy_as_qasm`, `q_alchemy_as_qasm_parallel` and each item given to
   `q_alchemy_as_qasm_parallel_states` must be a single state: shapes `(N,)`,
   `(1, N)` and `(N, 1)` are accepted, and a 2-D batch such as `(2, 4)` now raises
   `ValueError` instead of being flattened into one longer state.
-- Update runtime, build, development, and examples dependency minimums, including
-  `pinexq-client>=2.7.0,<3`. Preserve Python 3.11–3.14 support with Python-specific
+- **Breaking:** higher runtime, build, development, and examples dependency
+  minimums, including `pinexq-client>=2.7.0,<3`, `numpy>=2.4.6` (`>=2.5.5` on
+  Python 3.12+), `pydantic>=2.14.3`, `pyarrow>=26.0.1` and `qiskit>=2.6.1`. Preserve Python 3.11–3.14 support with Python-specific
   NumPy, SciPy, and SciPy stubs requirements, the compatible PennyLane–Qiskit
   dependency set, and the seven-day release-age policy.
 - Constrain Setuptools only for legacy IBM dependency metadata builds so optional
   quantum integrations resolve with current build tooling.
+
+### Removed
+
+- **Breaking:** `FeasibilityRequest(max_steps=...)`. The service ends an
+  assessment by its own structure now; passing the argument raises `TypeError`.
+  Stored request JSON that contains `max_steps` still loads, and the field is
+  ignored.
+- **Breaking:** the `FeasibilityPolicy` fields `classical_first` (it could
+  only ever be `True`) and `dense_memory_utilization_fraction`. Stored policies
+  that contain them still load.
+- **Breaking:** `TomographyResult.state_fidelity`. The simulator no longer runs
+  a Qiskit reference simulation to compare against; `purity` and `state` remain.
 
 ### Fixed
 
@@ -117,16 +169,6 @@ Each release on GitHub has fuller notes.
   use a placeholder instead of a version that will be retired.
 - README: the same section credited the feature to SDK 0.5.0, the working version
   number before the release was renumbered; it shipped in 0.4.0.
-
-## [0.4.5] - 2026-10-22
-
-### Added
-
-- Optional typed `PerformanceDiagnostics` and `PerformanceSpan` contracts on
-  Feasibility and Quantum I/O reports. Preserve worker timings through parsing
-  and serialization, with support for older reports that omit timing fields.
-- Documentation for inclusive wall-time spans and saving complete reports
-  separately from client round-trip measurements.
 
 ## [0.4.0] - 2026-10-08
 
@@ -235,7 +277,8 @@ state-preparation service, so you can upgrade when convenient.
   (#53).
 - Reworked example notebooks (#50). The README uses `uv` for setup.
 
-[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.2.27...v0.3.0
