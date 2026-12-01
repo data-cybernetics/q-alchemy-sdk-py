@@ -24,6 +24,7 @@ from pennylane.typing import TensorLike
 from pennylane.wires import Wires, WiresLike
 
 from q_alchemy.initialize import (
+    BatchPartialFailure,
     OptParams,
     populate_opt_params,
     q_alchemy_as_qasm,
@@ -287,30 +288,41 @@ def pennylane_batch_initialize(state_vectors, wires, **hyperparameters) -> list:
 
     Returns:
         list: List of quantum functions preparing requested states.
+
+    Raises:
+        BatchPartialFailure: some states could not be prepared. Its ``results``
+            holds the quantum functions of the others (``None`` for the failed states).
     """
     opt_params = populate_opt_params(
         hyperparameters.get("opt_params") or OptParams(basis_gates=["id", "rx", "ry", "rz", "cx"])
     )
     if opt_params.use_qasm3:
         warnings.warn("QASM3 not fully supported by pennylane_integration!")
-    qasm_list, summary_list = q_alchemy_as_qasm_parallel_states(state_vectors, opt_params, return_summary=True)
-    if opt_params.use_qasm3: # Currently Pennylane cannot `include`!
-        qasm_list = ["\n".join(
-            [line for line in qasm.split("\n") if not line.startswith('include ')]
-        ) for qasm in qasm_list] # ... but also does not support qubit registers?
-        # Reorder the wires, as the original qasm code assumes qubit 0 is the least significant bit.
-        return [qml.from_qasm3(qasm, {f"q{i}": wire for i, wire in enumerate(wires[::-1])}) for qasm in qasm_list]
-    else: #unfortunately, we can't do the "wires thing" in the parser. We instead have to make some closures. Ugh.
-        def circuit_generator(qasm, summary):
-            loaded_circuit = qml.from_qasm(qasm)
+    def convert(qasm, summary):
+        if qasm is None:  # a failed state of a BatchPartialFailure
+            return None
+        if opt_params.use_qasm3: # Currently Pennylane cannot `include`!
+            qasm = "\n".join(
+                [line for line in qasm.split("\n") if not line.startswith('include ')]
+            ) # ... but also does not support qubit registers?
             # Reorder the wires, as the original qasm code assumes qubit 0 is the least significant bit.
-            qs = qml.tape.make_qscript(loaded_circuit)(wires=wires[::-1])
-            ops = [qml.GlobalPhase(-summary["global_phase"])] + qs.operations
-            def circuit_pennylane():
-                for op in ops:
-                    qml.apply(op)
-                # no return value??
-            return circuit_pennylane # a callable quantum function
-        return [circuit_generator(qasm, summary) for qasm, summary in zip(qasm_list, summary_list)]
+            return qml.from_qasm3(qasm, {f"q{i}": wire for i, wire in enumerate(wires[::-1])})
+        #unfortunately, we can't do the "wires thing" in the parser. We instead have to make some closures. Ugh.
+        loaded_circuit = qml.from_qasm(qasm)
+        # Reorder the wires, as the original qasm code assumes qubit 0 is the least significant bit.
+        qs = qml.tape.make_qscript(loaded_circuit)(wires=wires[::-1])
+        ops = [qml.GlobalPhase(-summary["global_phase"])] + qs.operations
+        def circuit_pennylane():
+            for op in ops:
+                qml.apply(op)
+            # no return value??
+        return circuit_pennylane # a callable quantum function
+
+    try:
+        qasm_list, summary_list = q_alchemy_as_qasm_parallel_states(state_vectors, opt_params, return_summary=True)
+    except BatchPartialFailure as exc:
+        # Hand back quantum functions, not QASM, for the states that worked.
+        raise exc.with_results([convert(q, s) for q, s in zip(exc.results, exc.summaries)]) from None
+    return [convert(qasm, summary) for qasm, summary in zip(qasm_list, summary_list)]
 
 

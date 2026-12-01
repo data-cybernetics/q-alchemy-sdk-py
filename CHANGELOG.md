@@ -14,6 +14,15 @@ Each release on GitHub has fuller notes.
   and `FeasibilityReport.execution_attempts`, including QPU submissions when the
   selected computation is classical. Feasibility text summaries show provider IDs.
   Older reports remain readable without receipts or provider dependencies.
+- `BatchPartialFailure`, raised by `q_alchemy_as_qasm_parallel_states`,
+  `qiskit_batch_initialize` and `pennylane_batch_initialize` when some states of a
+  batch cannot be prepared. Code that treats any failure as a failed batch keeps
+  working; to keep the states that worked, catch it and read `results` (circuits,
+  gates or quantum functions in input order, `None` for a failed state),
+  `summaries`, and `failures` (`(index, status)` pairs, e.g. to resubmit only
+  those states). Previously such a batch raised a `ValueError` without the
+  results and left the job and its data on the platform. A batch job with failed
+  states is now cleaned up like any other.
 
 ### Changed
 

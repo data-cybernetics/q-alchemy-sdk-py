@@ -151,6 +151,43 @@ class JobSetupError(RuntimeError):
         self.job_url = job_url
 
 
+class BatchPartialFailure(RuntimeError):
+    """Some states of a batch could not be prepared; the others were.
+
+    Raised instead of returning, so code that treats any failure as a failed
+    batch (e.g. retrying the whole batch) keeps working. To keep the states
+    that worked, catch it and read the attributes; all lists follow the input
+    order:
+
+    * ``results``: one entry per input state, ``None`` where it failed. From
+      ``q_alchemy_as_qasm_parallel_states`` these are QASM strings; the Qiskit
+      and PennyLane batch helpers put their gates/quantum functions here.
+    * ``summaries``: the service's summary for every state; a failed state's
+      ``"status"`` says why.
+    * ``failures``: ``(index, status)`` for each failed state, e.g. to resubmit
+      only ``[states[i] for i, _ in exc.failures]``.
+    """
+
+    def __init__(self, results: list, summaries: list[dict], failures: list[tuple[int, str]]):
+        shown = "; ".join(f"state {index}: {status}" for index, status in failures[:3])
+        more = f"; and {len(failures) - 3} more" if len(failures) > 3 else ""
+        super().__init__(
+            f"{len(failures)} of {len(results)} states could not be prepared ({shown}{more}). "
+            "The prepared states are available on this exception's `results`."
+        )
+        self.results = results
+        self.summaries = summaries
+        self.failures = failures
+
+    def with_results(self, results: list) -> "BatchPartialFailure":
+        """The same failure carrying converted results (e.g. gates instead of QASM)."""
+        return BatchPartialFailure(results, self.summaries, self.failures)
+
+
+def _state_failed(summary: dict) -> bool:
+    return not str(summary.get("status", "")).startswith("OK")
+
+
 def create_job_rapidly(job: Job, **kwargs) -> Job:
     """``job.create_and_configure_rapidly(**kwargs)`` that never loses a created job.
 
@@ -585,8 +622,14 @@ def _validate_initialization_result(result, expected_states):
             or len(summaries) != expected_states or len(circuits) != expected_states):
         raise ValueError("State-preparation service returned an unexpected batch size or format")
     for summary, circuit in zip(summaries, circuits):
-        if (not isinstance(summary, dict) or not str(summary.get("status", "")).startswith("OK")
-                or not isinstance(circuit, str) or not circuit.strip()):
+        if not isinstance(summary, dict):
+            raise ValueError("State-preparation service returned an invalid result")
+        if expected_states > 1 and _state_failed(summary):
+            # A batch job completes even when some states fail: the summary
+            # says why, and the circuit is null (or ""). The caller reports it
+            # as a BatchPartialFailure, after the job is cleaned up as usual.
+            continue
+        if _state_failed(summary) or not isinstance(circuit, str) or not circuit.strip():
             raise ValueError("State-preparation service returned an invalid result")
 
 
@@ -893,6 +936,10 @@ def q_alchemy_as_qasm_parallel_states(
     Results are lists even for a one-state batch. With ``return_summary=True``,
     AUTO summaries expose ``fidelity_requirement_met`` independently of execution
     ``status``; fidelity loss is an initializer estimate, not a simulation.
+
+    If some states cannot be prepared, :class:`BatchPartialFailure` is raised once
+    the whole batch has run. It carries the circuits of the states that worked
+    (``None`` for the others), every summary, and the failed indices with reasons.
     """
 
     opt_params: OptParams = populate_opt_params(opt_params, **kwargs)
@@ -927,6 +974,12 @@ def _q_alchemy_as_qasm_parallel_states(
         for index, qasm, summary in zip(indices, qasms, summaries):
             qasm_results[index] = qasm
             summary_results[index] = summary
+    failures = [(index, str(summary.get("status", ""))) for index, summary in enumerate(summary_results)
+                if _state_failed(summary)]
+    if failures:
+        for index, _ in failures:
+            qasm_results[index] = None  # never hand a placeholder ("" or null) onwards
+        raise BatchPartialFailure(qasm_results, summary_results, failures)
     return (qasm_results, summary_results) if return_summary else qasm_results
 
 

@@ -449,6 +449,23 @@ AUTO outcome. These fields pass through unchanged. Batch functions always return
 lists, including a one-state batch. A synthesis failure stops a batch with the
 original error and the failing state's zero-based index.
 
+A service that reports failures per state completes the rest of the batch. The
+SDK then raises `BatchPartialFailure`, also from `qiskit_batch_initialize` and
+`pennylane_batch_initialize`, so code that retries a failed batch keeps working.
+To keep the states that were prepared, catch it:
+
+```python
+from q_alchemy import BatchPartialFailure
+
+try:
+    circuits = q_alchemy_as_qasm_parallel_states(states, opt_params)
+except BatchPartialFailure as exc:
+    circuits = exc.results  # input order; None where a state failed
+    for index, status in exc.failures:
+        print(f"state {index} failed: {status}")
+    retry = [states[index] for index, _ in exc.failures]
+```
+
 ### Compressing circuits through PineXQ
 
 `CircuitCompressionService` calls the `compress_circuit` ProcessingStep from
