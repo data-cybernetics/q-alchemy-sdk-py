@@ -15,6 +15,12 @@ Each release on GitHub has fuller notes.
   and that with the same options they are likely to fail the same way. Code that
   doesn't catch the exception sees this in the traceback.
 
+### Added
+
+- `OptParams.partial_results` (default `False`) explicitly requests partial
+  results on compatible multi-state QASM jobs. Failed rows may contain null
+  metrics; `BatchPartialFailure` continues to expose results and summaries.
+
 ## [0.5.1] - 2026-12-01
 
 State preparation now rides out the platform's nightly maintenance instead of

@@ -55,6 +55,19 @@ def test_partial_failure_raises_with_the_prepared_states(fake_batch, placeholder
     cleanup.assert_called_once()
 
 
+
+def test_nullable_failure_metrics_are_preserved(fake_batch):
+    summary = {**failed(), "fidelity_loss": None, "circuit_depth": None,
+               "global_phase": None, "error_code": "state_synthesis_failed"}
+    fake_batch([OK, summary, OK], ["a", None, "c"])
+    with pytest.raises(BatchPartialFailure) as error:
+        api.q_alchemy_as_qasm_parallel_states(
+            dense_states(3), {"partial_results": True}, client=Mock())
+    assert error.value.results == ["a", None, "c"]
+    assert error.value.summaries[1] == summary
+    assert error.value.failures == [(1, summary["status"])]
+
+
 def test_whole_batch_success_is_unchanged(fake_batch):
     fake_batch([OK, OK], ["a", "b"])
     assert api.q_alchemy_as_qasm_parallel_states(dense_states(2), {}, client=Mock()) == ["a", "b"]

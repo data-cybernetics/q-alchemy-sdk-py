@@ -76,6 +76,8 @@ class OptParams:
     extra_kwargs: dict = field(default_factory=dict)
     # Preparation adapters before 0.4.9 accept sparse Parquet, not State JSON.
     legacy_sparse_transport: bool = field(default=False)
+    # Opt in to recoverable row failures on supported multi-state QASM jobs.
+    partial_results: bool = field(default=False)
 
     @classmethod
     def from_dict(cls, env):
@@ -488,6 +490,44 @@ def find_processing_step(client, processing_name):
             cache.set(step_key, step)
         return step
 
+
+def _enable_batch_partial_results(step, parameters: dict) -> None:
+    """Only send the option when the selected batch step advertises it."""
+    hco = step.self_link().navigate()
+    raw_schema = getattr(hco, "parameter_schema", None)
+    try:
+        schema = json.loads(raw_schema) if isinstance(raw_schema, str) else raw_schema
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Cannot verify QASM batch partial-results support.") from exc
+
+    def resolve(node):
+        seen = set()
+        while isinstance(node, dict) and "$ref" in node:
+            ref = node["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+                return None
+            seen.add(ref)
+            node = schema
+            for part in ref[2:].split("/"):
+                if not isinstance(node, dict):
+                    return None
+                node = node.get(part.replace("~1", "/").replace("~0", "~"))
+        return node
+
+    def property_of(node, name):
+        node = resolve(node)
+        props = node.get("properties") if isinstance(node, dict) else None
+        return props.get(name) if isinstance(props, dict) else None
+
+    option = property_of(property_of(schema, "options"), "partial_results")
+    if not isinstance(resolve(option), dict) or resolve(option).get("type") != "boolean":
+        raise RuntimeError(
+            "The selected QASM batch step does not advertise partial_results; "
+            "upgrade the preparation service or disable partial_results."
+        )
+    parameters["options"]["partial_results"] = True
+
+
 def configure_job(
     client: httpx.Client,
     opt_params: OptParams,
@@ -499,6 +539,8 @@ def configure_job(
         opt_params, statevector_data, num_states, statevector_type
     )
     step = find_processing_step(client, processing_name)
+    if opt_params.partial_results and processing_name == "build_initialization_circuits":
+        _enable_batch_partial_results(step, inner_job_parameters)
 
     # job_parameters
     if isinstance(statevector_data, WorkDataLink):
@@ -953,9 +995,12 @@ def q_alchemy_as_qasm_parallel_states(
     AUTO summaries expose ``fidelity_requirement_met`` independently of execution
     ``status``; fidelity loss is an initializer estimate, not a simulation.
 
-    If some states cannot be prepared, :class:`BatchPartialFailure` is raised once
-    the whole batch has run. It carries the circuits of the states that worked
-    (``None`` for the others), every summary, and the failed indices with reasons.
+    Set ``OptParams(partial_results=True)`` to request recoverable row failures
+    from a compatible multi-state QASM service. The default does not request
+    partial results. If the service returns failed rows, :class:`BatchPartialFailure`
+    carries the surviving circuits (``None`` for failed rows), all summaries,
+    and failure indices with reasons. A failed service job still raises normally.
+    This option does not recover a failed transport group or single-state job.
     """
 
     opt_params: OptParams = populate_opt_params(opt_params, **kwargs)
