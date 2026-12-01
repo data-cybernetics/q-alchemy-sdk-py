@@ -177,7 +177,13 @@ class BatchPartialFailure(RuntimeError):
         more = f"; and {len(failures) - 3} more" if len(failures) > 3 else ""
         super().__init__(
             f"{len(failures)} of {len(results)} states could not be prepared ({shown}{more}). "
-            "The prepared states are available on this exception's `results`."
+            "The prepared states are available on this exception's `results`. "
+            # Callers who don't catch this tend to rerun the whole batch, which
+            # repeats every state that worked and, since a state's failure
+            # usually comes from the state and the options, fails these again.
+            "Rather than retrying the whole batch, resubmit only the failed states, "
+            "`[states[i] for i, _ in exc.failures]`; with the same options they are likely "
+            "to fail the same way."
         )
         self.results = results
         self.summaries = summaries

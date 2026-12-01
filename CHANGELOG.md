@@ -8,6 +8,13 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+### Changed
+
+- `BatchPartialFailure`'s message now says to resubmit only the failed states
+  (`[states[i] for i, _ in exc.failures]`) rather than retry the whole batch,
+  and that with the same options they are likely to fail the same way. Code that
+  doesn't catch the exception sees this in the traceback.
+
 ## [0.5.1] - 2026-12-01
 
 State preparation now rides out the platform's nightly maintenance instead of

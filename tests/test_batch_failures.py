@@ -67,6 +67,8 @@ def test_failures_identify_what_to_resubmit(fake_batch):
         api.q_alchemy_as_qasm_parallel_states(states, {}, client=Mock())
     retry = [states[i] for i, _ in error.value.failures]
     assert [id(s) for s in retry] == [id(states[1]), id(states[4])]
+    # The message says so too, for callers who never catch the exception.
+    assert "[states[i] for i, _ in exc.failures]" in str(error.value)
 
 
 def test_message_lists_at_most_three_failures():
