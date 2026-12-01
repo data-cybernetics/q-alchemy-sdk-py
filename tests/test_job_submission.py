@@ -147,7 +147,6 @@ def test_other_exceptions_pass_through_unchanged(clock):
 
 def test_state_preparation_submission_retries_a_maintenance_500(clock, monkeypatch):
     """The JMA's answer while RabbitMQ was in maintenance (2026-11-18): retried, then submitted."""
-    created = Mock(name="created job")
     attempts = []
 
     class FakeJob:
@@ -158,7 +157,7 @@ def test_state_preparation_submission_retries_a_maintenance_500(clock, monkeypat
             attempts.append(kwargs)
             if len(attempts) == 1:
                 raise api_error(500)
-            return created
+            return self
 
     step = fake_step()
     monkeypatch.setattr(api, "Job", FakeJob)
@@ -166,7 +165,7 @@ def test_state_preparation_submission_retries_a_maintenance_500(clock, monkeypat
 
     job = api.configure_job(Mock(), api.OptParams(api_key="key"), "encoded-state")
 
-    assert job is created
+    assert isinstance(job, FakeJob)
     assert len(attempts) == 2
     assert attempts[0] == attempts[1]
     assert attempts[1]["processing_step_url"] is step.self_link()
@@ -186,4 +185,33 @@ def test_state_preparation_retry_window_follows_opt_params(clock, monkeypatch):
     options = api.OptParams(api_key="key", job_submission_retry_timeout_sec=0)
     with pytest.raises(JobSubmissionError, match=r"with HTTP 500\."):
         api.configure_job(Mock(), options, "encoded-state")
+    assert clock["sleeps"] == []
+
+
+def test_a_job_created_but_not_read_back_is_not_submitted_again(clock, monkeypatch):
+    """A failed read-back means the job exists and runs: raise JobSetupError, never retry."""
+    creates, reads = [], []
+    link = Mock()
+    link.get_url.return_value = "https://jobs.example/api/Jobs/42"
+
+    class FakeJob:
+        def __init__(self, client):
+            pass
+
+        def _get_by_link(self, link):  # pinexq's read-back after the create request
+            reads.append(link)
+            raise api_error(500)
+
+        def create_and_configure_rapidly(self, **kwargs):
+            creates.append(kwargs)
+            self._get_by_link(link)
+
+    monkeypatch.setattr(api, "Job", FakeJob)
+    monkeypatch.setattr(api, "find_processing_step", lambda client, name: fake_step())
+
+    with pytest.raises(api.JobSetupError) as error:
+        api.configure_job(Mock(), api.OptParams(api_key="key"), "encoded-state")
+    assert error.value.job_url == "https://jobs.example/api/Jobs/42"
+    assert len(creates) == 1  # submitted once
+    assert len(reads) == 2  # the read-back itself is retried once
     assert clock["sleeps"] == []

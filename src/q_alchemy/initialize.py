@@ -521,8 +521,12 @@ def configure_job(
         )
 
     # create_and_... does not unpack job_parameters (for later pinexqq-client)
+    # create_job_rapidly keeps a created job whose read-back failed: it raises
+    # JobSetupError, which submit_with_retry does not retry, so a job that
+    # exists and runs is never submitted a second time.
     return submit_with_retry(
-        lambda: Job(client=client).create_and_configure_rapidly(
+        lambda: create_job_rapidly(
+            Job(client=client),
             name=job_parameters.name,
             tags=job_parameters.tags,
             processing_step_url=step.self_link(), #needs the ProcessingStepLink itself

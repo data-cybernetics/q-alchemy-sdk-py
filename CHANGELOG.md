@@ -25,6 +25,10 @@ Each release on GitHub has fuller notes.
 
 - A state-preparation submission that cannot connect or times out now raises `JobSubmissionError`
   instead of pinexq-client's `ClientException`.
+- State preparation retries only a submission that created no job. If the
+  service created the job but the SDK could not read it back, it raises
+  `JobSetupError` with the job's URL, as the other services have since 0.5.0,
+  instead of submitting a second copy of a job that is already running.
 
 ## [0.5.0] - 2026-12-01
 
