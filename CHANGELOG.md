@@ -8,13 +8,14 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
-### Fixed
+## [0.5.1] - 2026-12-01
 
-- PennyLane: `QAlchemyStatePreparation` and `AmplitudeEmbedding` work with
-  PennyLane 0.46, which removes the operator `id` argument (released so far only
-  as a pre-release, which raised `TypeError` on construction). The `id` is passed
-  on only to PennyLane versions that accept it; a non-`None` id given to a newer
-  version is ignored with a warning.
+State preparation now rides out the platform's nightly maintenance instead of
+failing the first submission it refuses, and the PennyLane integration works
+with PennyLane 0.46. **One breaking change:** a state-preparation submission
+that cannot connect raises `JobSubmissionError` instead of `ClientException`;
+see *Changed*.
+
 ### Added
 
 - `OptParams.job_submission_retry_timeout_sec` (default 1800). State preparation
@@ -24,18 +25,30 @@ Each release on GitHub has fuller notes.
   logs a warning with its UTC time. Before this, one HTTP 500 during the platform's
   nightly maintenance ended a long-running program. On 2026-11-18 that maintenance
   blocked submissions for about 13 minutes, most of which hung rather than failed.
+  Set it to `0` to fail at once, or `None` to retry without limit.
 - `JobSubmissionError`, raised when submission still fails. It subclasses
   pinexq-client's `ApiException`, and its message states the UTC time, the HTTP status
   and the number of attempts.
 
 ### Changed
 
-- A state-preparation submission that cannot connect or times out now raises `JobSubmissionError`
-  instead of pinexq-client's `ClientException`.
+- **Breaking:** a state-preparation submission that cannot connect or times out
+  (after retrying) now raises `JobSubmissionError`, a subclass of pinexq-client's
+  `ApiException`, instead of pinexq-client's `ClientException`. A handler that
+  catches `ClientException` around state preparation no longer catches it;
+  catch `JobSubmissionError` or `ApiException` instead.
 - State preparation retries only a submission that created no job. If the
   service created the job but the SDK could not read it back, it raises
   `JobSetupError` with the job's URL, as the other services have since 0.5.0,
   instead of submitting a second copy of a job that is already running.
+
+### Fixed
+
+- PennyLane: `QAlchemyStatePreparation` and `AmplitudeEmbedding` work with
+  PennyLane 0.46, which removes the operator `id` argument (released so far only
+  as a pre-release, which raised `TypeError` on construction). The `id` is passed
+  on only to PennyLane versions that accept it; a non-`None` id given to a newer
+  version is ignored with a warning.
 
 ## [0.5.0] - 2026-12-01
 
@@ -306,7 +319,8 @@ state-preparation service, so you can upgrade when convenient.
   (#53).
 - Reworked example notebooks (#50). The README uses `uv` for setup.
 
-[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.3.0...v0.3.1
