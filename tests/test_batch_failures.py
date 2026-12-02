@@ -70,9 +70,12 @@ def test_nullable_failure_metrics_are_preserved(fake_batch, error_code, return_s
                "global_phase": None, "error_code": error_code,
                "failure_stage": "synthesis", "error_message": "synthesis did not converge"}
     fake_batch([OK, summary, OK], ["a", None, "c"])
+    # fake_batch replaces configure_job, so no option is negotiated here; this
+    # covers how an opted-in service's failed rows come back. The negotiation is
+    # covered in test_partial_results_opt_in.py.
     with pytest.raises(BatchPartialFailure) as error:
         api.q_alchemy_as_qasm_parallel_states(
-            dense_states(3), {"partial_results": True}, client=Mock(),
+            dense_states(3), {}, client=Mock(),
             return_summary=return_summary)
     assert error.value.results == ["a", None, "c"]
     assert error.value.summaries[1] == summary
@@ -93,6 +96,18 @@ def test_failures_identify_what_to_resubmit(fake_batch):
     assert [id(s) for s in retry] == [id(states[1]), id(states[4])]
     # The message says so too, for callers who never catch the exception.
     assert "[states[i] for i, _ in exc.failures]" in str(error.value)
+
+
+def test_sparse_resubmit_hint_works(fake_batch):
+    """COO, which the batch path accepts, cannot be indexed; the hint's sparse form can."""
+    states = coo_matrix(np.asarray(dense_states(3)))
+    fake_batch([OK, failed(), OK], ["a", None, "c"])
+    with pytest.raises(BatchPartialFailure) as error:
+        api.q_alchemy_as_qasm_parallel_states(states, {}, client=Mock())
+    assert "states.tocsr()[[i for i, _ in exc.failures]]" in str(error.value)
+    retry = states.tocsr()[[i for i, _ in error.value.failures]]
+    assert retry.shape == (1, 8)
+    np.testing.assert_allclose(retry.toarray()[0], states.toarray()[1])
 
 
 def test_message_lists_at_most_three_failures():
