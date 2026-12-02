@@ -76,6 +76,8 @@ class OptParams:
     extra_kwargs: dict = field(default_factory=dict)
     # Preparation adapters before 0.4.9 accept sparse Parquet, not State JSON.
     legacy_sparse_transport: bool = field(default=False)
+    # Opt in to recoverable row failures on supported multi-state QASM jobs.
+    partial_results: bool = field(default=False)
 
     @classmethod
     def from_dict(cls, env):
@@ -169,7 +171,11 @@ class BatchPartialFailure(RuntimeError):
     * ``summaries``: the service's summary for every state; a failed state's
       ``"status"`` says why.
     * ``failures``: ``(index, status)`` for each failed state, e.g. to resubmit
-      only ``[states[i] for i, _ in exc.failures]``.
+      only ``[states[i] for i, _ in exc.failures]``. That works for a list, a
+      NumPy array and a ``scipy.sparse.coo_array``, but a legacy ``coo_matrix``
+      cannot be indexed; for any SciPy sparse batch,
+      ``states.tocsr()[[i for i, _ in exc.failures]]`` gives the failed rows as
+      one sparse batch.
     """
 
     def __init__(self, results: list, summaries: list[dict], failures: list[tuple[int, str]]):
@@ -177,7 +183,13 @@ class BatchPartialFailure(RuntimeError):
         more = f"; and {len(failures) - 3} more" if len(failures) > 3 else ""
         super().__init__(
             f"{len(failures)} of {len(results)} states could not be prepared ({shown}{more}). "
-            "The prepared states are available on this exception's `results`."
+            "The prepared states are available on this exception's `results`. "
+            # Callers who don't catch this tend to rerun the whole batch, which
+            # repeats every state that worked and, since a state's failure
+            # usually comes from the state and the options, fails these again.
+            "Rather than retrying the whole batch, resubmit only the failed states, "
+            "`[states[i] for i, _ in exc.failures]`; the failed indices are in "
+            "`exc.failures`. With the same options they are likely to fail the same way."
         )
         self.results = results
         self.summaries = summaries
@@ -482,6 +494,57 @@ def find_processing_step(client, processing_name):
             cache.set(step_key, step)
         return step
 
+
+def _enable_batch_partial_results(step, parameters: dict) -> None:
+    """Only send the option when the selected batch step advertises it."""
+    _require_batch_partial_results(step)
+    parameters["options"]["partial_results"] = True
+
+
+def _require_batch_partial_results(step) -> None:
+    """Raise unless the step's parameter schema has a boolean options.partial_results.
+
+    The answer is kept on the step object, which find_processing_step caches, so
+    a run of calls fetches the schema once per cache period rather than per job.
+    vars() rather than getattr, so a Mock step in tests is not taken as checked.
+    """
+    if vars(step).get("_qalchemy_partial_results_supported", False):
+        return
+    hco = step.self_link().navigate()
+    raw_schema = getattr(hco, "parameter_schema", None)
+    try:
+        schema = json.loads(raw_schema) if isinstance(raw_schema, str) else raw_schema
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Cannot verify QASM batch partial-results support.") from exc
+
+    def resolve(node):
+        seen = set()
+        while isinstance(node, dict) and "$ref" in node:
+            ref = node["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+                return None
+            seen.add(ref)
+            node = schema
+            for part in ref[2:].split("/"):
+                if not isinstance(node, dict):
+                    return None
+                node = node.get(part.replace("~1", "/").replace("~0", "~"))
+        return node
+
+    def property_of(node, name):
+        node = resolve(node)
+        props = node.get("properties") if isinstance(node, dict) else None
+        return props.get(name) if isinstance(props, dict) else None
+
+    option = property_of(property_of(schema, "options"), "partial_results")
+    if not isinstance(resolve(option), dict) or resolve(option).get("type") != "boolean":
+        raise RuntimeError(
+            "The selected QASM batch step does not advertise partial_results; "
+            "upgrade the preparation service or disable partial_results."
+        )
+    step._qalchemy_partial_results_supported = True
+
+
 def configure_job(
     client: httpx.Client,
     opt_params: OptParams,
@@ -493,6 +556,8 @@ def configure_job(
         opt_params, statevector_data, num_states, statevector_type
     )
     step = find_processing_step(client, processing_name)
+    if opt_params.partial_results and processing_name == "build_initialization_circuits":
+        _enable_batch_partial_results(step, inner_job_parameters)
 
     # job_parameters
     if isinstance(statevector_data, WorkDataLink):
@@ -947,9 +1012,12 @@ def q_alchemy_as_qasm_parallel_states(
     AUTO summaries expose ``fidelity_requirement_met`` independently of execution
     ``status``; fidelity loss is an initializer estimate, not a simulation.
 
-    If some states cannot be prepared, :class:`BatchPartialFailure` is raised once
-    the whole batch has run. It carries the circuits of the states that worked
-    (``None`` for the others), every summary, and the failed indices with reasons.
+    Set ``OptParams(partial_results=True)`` to request recoverable row failures
+    from a compatible multi-state QASM service. The default does not request
+    partial results. If the service returns failed rows, :class:`BatchPartialFailure`
+    carries the surviving circuits (``None`` for failed rows), all summaries,
+    and failure indices with reasons. A failed service job still raises normally.
+    This option does not recover a failed transport group or single-state job.
     """
 
     opt_params: OptParams = populate_opt_params(opt_params, **kwargs)
@@ -977,6 +1045,11 @@ def _q_alchemy_as_qasm_parallel_states(
         (indices, _transport_data(matrix, legacy_sparse_transport=opt_params.legacy_sparse_transport))
         for indices, matrix in _batch_state_groups(state_vector)
     ]
+    # Check before anything is uploaded. configure_job checks too, but only after
+    # the upload: a refusal there leaves the states in the account, and in a
+    # mixed batch an earlier group's job has already run and used quota.
+    if opt_params.partial_results and any(len(indices) > 1 for indices, _ in groups):
+        _require_batch_partial_results(find_processing_step(client, "build_initialization_circuits"))
     qasm_results = [None] * sum(len(indices) for indices, _ in groups)
     summary_results = [None] * len(qasm_results)
     for indices, matrix in groups:

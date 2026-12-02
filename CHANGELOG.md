@@ -8,6 +8,25 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-02
+
+### Changed
+
+- `BatchPartialFailure`'s message now says to resubmit only the failed states
+  (`[states[i] for i, _ in exc.failures]`) rather than retry the whole batch,
+  and that with the same options they are likely to fail the same way. Code that
+  doesn't catch the exception sees this in the traceback. A legacy
+  `scipy.sparse.coo_matrix` batch cannot be indexed; use
+  `states.tocsr()[[i for i, _ in exc.failures]]` (see the class docstring).
+
+### Added
+
+- `OptParams.partial_results` (default `False`) explicitly requests partial
+  results on compatible multi-state QASM jobs (Q-Alchemy service 0.4.21 or
+  later). Failed rows may contain null metrics; `BatchPartialFailure` continues
+  to expose results and summaries. The SDK checks that the service supports the
+  option before uploading anything, and raises `RuntimeError` if it does not.
+
 ## [0.5.1] - 2026-12-01
 
 State preparation now rides out the platform's nightly maintenance instead of

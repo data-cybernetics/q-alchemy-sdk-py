@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_array, coo_matrix
 
 import q_alchemy
 import q_alchemy.initialize as api
@@ -55,6 +55,33 @@ def test_partial_failure_raises_with_the_prepared_states(fake_batch, placeholder
     cleanup.assert_called_once()
 
 
+
+@pytest.mark.parametrize("error_code", [
+    "state_synthesis_failed",  # older compatible adapters
+    "no_admissible_candidate",
+    "resource_limit",
+    "diagonalization_failed",
+    "numerical_synthesis_failed",
+    "all_candidates_failed",
+])
+@pytest.mark.parametrize("return_summary", [False, True])
+def test_nullable_failure_metrics_are_preserved(fake_batch, error_code, return_summary):
+    summary = {**failed(), "fidelity_loss": None, "circuit_depth": None,
+               "global_phase": None, "error_code": error_code,
+               "failure_stage": "synthesis", "error_message": "synthesis did not converge"}
+    fake_batch([OK, summary, OK], ["a", None, "c"])
+    # fake_batch replaces configure_job, so no option is negotiated here; this
+    # covers how an opted-in service's failed rows come back. The negotiation is
+    # covered in test_partial_results_opt_in.py.
+    with pytest.raises(BatchPartialFailure) as error:
+        api.q_alchemy_as_qasm_parallel_states(
+            dense_states(3), {}, client=Mock(),
+            return_summary=return_summary)
+    assert error.value.results == ["a", None, "c"]
+    assert error.value.summaries[1] == summary
+    assert error.value.failures == [(1, summary["status"])]
+
+
 def test_whole_batch_success_is_unchanged(fake_batch):
     fake_batch([OK, OK], ["a", "b"])
     assert api.q_alchemy_as_qasm_parallel_states(dense_states(2), {}, client=Mock()) == ["a", "b"]
@@ -67,6 +94,21 @@ def test_failures_identify_what_to_resubmit(fake_batch):
         api.q_alchemy_as_qasm_parallel_states(states, {}, client=Mock())
     retry = [states[i] for i, _ in error.value.failures]
     assert [id(s) for s in retry] == [id(states[1]), id(states[4])]
+    # The message says so too, for callers who never catch the exception.
+    assert "[states[i] for i, _ in exc.failures]" in str(error.value)
+
+
+@pytest.mark.parametrize("sparse_type", [coo_matrix, coo_array])
+def test_sparse_resubmit_form_works(fake_batch, sparse_type):
+    """The docstring's sparse form works for both COO types; coo_matrix can't be indexed directly."""
+    states = sparse_type(np.asarray(dense_states(3)))
+    fake_batch([OK, failed(), OK], ["a", None, "c"])
+    with pytest.raises(BatchPartialFailure) as error:
+        api.q_alchemy_as_qasm_parallel_states(states, {}, client=Mock())
+    assert "the failed indices are in `exc.failures`" in str(error.value)
+    retry = states.tocsr()[[i for i, _ in error.value.failures]]
+    assert retry.shape == (1, 8)
+    np.testing.assert_allclose(retry.toarray()[0], states.toarray()[1])
 
 
 def test_message_lists_at_most_three_failures():

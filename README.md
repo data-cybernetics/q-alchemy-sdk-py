@@ -451,17 +451,24 @@ The decision is supplied by QTucker. It is `None` for pinned methods and may be
 absent in older services. `fidelity_loss` remains an unsimulated estimate;
 `fidelity_loss_source` identifies its source and `selection_reason` explains the
 AUTO outcome. These fields pass through unchanged. Batch functions always return
-lists, including a one-state batch. A synthesis failure stops a batch with the
-original error and the failing state's zero-based index.
+lists, including a one-state batch. By default a preparation failure stops a
+batch with the original error and the failing state's zero-based index.
 
-A service that reports failures per state completes the rest of the batch. The
-SDK then raises `BatchPartialFailure`, also from `qiskit_batch_initialize` and
-`pennylane_batch_initialize`, so code that retries a failed batch keeps working.
+Set `OptParams(partial_results=True)` to request recoverable row failures on a
+compatible multi-state QASM service. The SDK checks the selected step's schema
+before sending the option. If the service reports failed rows, the SDK raises
+`BatchPartialFailure`, also from `qiskit_batch_initialize` and
+`pennylane_batch_initialize`. Successful circuits remain available on the
+exception, and failure summaries preserve the service's error codes and null
+metrics. A failed service job (including an all-failed batch), a failed
+transport group or a single-state job is not recovered by this option.
 To keep the states that were prepared, catch it:
 
 ```python
 from q_alchemy import BatchPartialFailure
+from q_alchemy.initialize import OptParams, q_alchemy_as_qasm_parallel_states
 
+opt_params = OptParams(partial_results=True)
 try:
     circuits = q_alchemy_as_qasm_parallel_states(states, opt_params)
 except BatchPartialFailure as exc:
