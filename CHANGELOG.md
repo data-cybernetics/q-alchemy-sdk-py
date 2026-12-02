@@ -13,10 +13,11 @@ Each release on GitHub has fuller notes.
 ### Changed
 
 - `BatchPartialFailure`'s message now says to resubmit only the failed states
-  (`[states[i] for i, _ in exc.failures]`, or `states.tocsr()[...]` for a sparse
-  batch) rather than retry the whole batch, and that with the same options they
-  are likely to fail the same way. Code that doesn't catch the exception sees
-  this in the traceback.
+  (`[states[i] for i, _ in exc.failures]`) rather than retry the whole batch,
+  and that with the same options they are likely to fail the same way. Code that
+  doesn't catch the exception sees this in the traceback. A legacy
+  `scipy.sparse.coo_matrix` batch cannot be indexed; use
+  `states.tocsr()[[i for i, _ in exc.failures]]` (see the class docstring).
 
 ### Added
 

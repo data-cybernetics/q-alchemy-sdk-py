@@ -171,8 +171,11 @@ class BatchPartialFailure(RuntimeError):
     * ``summaries``: the service's summary for every state; a failed state's
       ``"status"`` says why.
     * ``failures``: ``(index, status)`` for each failed state, e.g. to resubmit
-      only ``[states[i] for i, _ in exc.failures]``. A sparse batch (COO cannot
-      be indexed) needs ``states.tocsr()[[i for i, _ in exc.failures]]``.
+      only ``[states[i] for i, _ in exc.failures]``. That works for a list, a
+      NumPy array and a ``scipy.sparse.coo_array``, but a legacy ``coo_matrix``
+      cannot be indexed; for any SciPy sparse batch,
+      ``states.tocsr()[[i for i, _ in exc.failures]]`` gives the failed rows as
+      one sparse batch.
     """
 
     def __init__(self, results: list, summaries: list[dict], failures: list[tuple[int, str]]):
@@ -185,9 +188,8 @@ class BatchPartialFailure(RuntimeError):
             # repeats every state that worked and, since a state's failure
             # usually comes from the state and the options, fails these again.
             "Rather than retrying the whole batch, resubmit only the failed states, "
-            "`[states[i] for i, _ in exc.failures]` (for a sparse batch, "
-            "`states.tocsr()[[i for i, _ in exc.failures]]`); with the same options they "
-            "are likely to fail the same way."
+            "`[states[i] for i, _ in exc.failures]`; the failed indices are in "
+            "`exc.failures`. With the same options they are likely to fail the same way."
         )
         self.results = results
         self.summaries = summaries

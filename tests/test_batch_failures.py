@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_array, coo_matrix
 
 import q_alchemy
 import q_alchemy.initialize as api
@@ -98,13 +98,14 @@ def test_failures_identify_what_to_resubmit(fake_batch):
     assert "[states[i] for i, _ in exc.failures]" in str(error.value)
 
 
-def test_sparse_resubmit_hint_works(fake_batch):
-    """COO, which the batch path accepts, cannot be indexed; the hint's sparse form can."""
-    states = coo_matrix(np.asarray(dense_states(3)))
+@pytest.mark.parametrize("sparse_type", [coo_matrix, coo_array])
+def test_sparse_resubmit_form_works(fake_batch, sparse_type):
+    """The docstring's sparse form works for both COO types; coo_matrix can't be indexed directly."""
+    states = sparse_type(np.asarray(dense_states(3)))
     fake_batch([OK, failed(), OK], ["a", None, "c"])
     with pytest.raises(BatchPartialFailure) as error:
         api.q_alchemy_as_qasm_parallel_states(states, {}, client=Mock())
-    assert "states.tocsr()[[i for i, _ in exc.failures]]" in str(error.value)
+    assert "the failed indices are in `exc.failures`" in str(error.value)
     retry = states.tocsr()[[i for i, _ in error.value.failures]]
     assert retry.shape == (1, 8)
     np.testing.assert_allclose(retry.toarray()[0], states.toarray()[1])
