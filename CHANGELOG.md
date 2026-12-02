@@ -338,7 +338,8 @@ state-preparation service, so you can upgrade when convenient.
   (#53).
 - Reworked example notebooks (#50). The README uses `uv` for setup.
 
-[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.3.1...v0.4.0
