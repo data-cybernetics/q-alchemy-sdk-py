@@ -56,13 +56,24 @@ def test_partial_failure_raises_with_the_prepared_states(fake_batch, placeholder
 
 
 
-def test_nullable_failure_metrics_are_preserved(fake_batch):
+@pytest.mark.parametrize("error_code", [
+    "state_synthesis_failed",  # older compatible adapters
+    "no_admissible_candidate",
+    "resource_limit",
+    "diagonalization_failed",
+    "numerical_synthesis_failed",
+    "all_candidates_failed",
+])
+@pytest.mark.parametrize("return_summary", [False, True])
+def test_nullable_failure_metrics_are_preserved(fake_batch, error_code, return_summary):
     summary = {**failed(), "fidelity_loss": None, "circuit_depth": None,
-               "global_phase": None, "error_code": "state_synthesis_failed"}
+               "global_phase": None, "error_code": error_code,
+               "failure_stage": "synthesis", "error_message": "synthesis did not converge"}
     fake_batch([OK, summary, OK], ["a", None, "c"])
     with pytest.raises(BatchPartialFailure) as error:
         api.q_alchemy_as_qasm_parallel_states(
-            dense_states(3), {"partial_results": True}, client=Mock())
+            dense_states(3), {"partial_results": True}, client=Mock(),
+            return_summary=return_summary)
     assert error.value.results == ["a", None, "c"]
     assert error.value.summaries[1] == summary
     assert error.value.failures == [(1, summary["status"])]
