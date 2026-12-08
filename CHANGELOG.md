@@ -8,6 +8,21 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-08
+
+No code changes. The documented circuit quotas now match those the service enforces.
+
+### Changed
+
+- README: the circuit quota for Simulator, and for a supplied evolution in
+  Quantum I/O and Feasibility, is now 32,768 on Free (was 2,500) and 8,388,608 on
+  Enterprise (was 25,000). Circuit Compressor stays at 10,000 / 100,000. The
+  worked example is updated to match.
+- Live licensing tests check the new limits; the Simulator QPY fixtures use
+  multi-controlled X gates on up to eight qubits.
+- `uv.lock` refreshed (development and test environments only; the package's
+  dependency ranges are unchanged).
+
 ## [0.5.2] - 2026-12-02
 
 ### Changed
@@ -338,7 +353,8 @@ state-preparation service, so you can upgrade when convenient.
   (#53).
 - Reworked example notebooks (#50). The README uses `uv` for setup.
 
-[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.4.0...v0.5.0
