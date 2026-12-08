@@ -160,15 +160,47 @@ def test_live_over_limit_reports_subscription_failure(
 def _circuit_workload(score, *, measured=False):
     """Cheap zero-state circuit; score counts input before cancellations."""
     from qiskit import QuantumCircuit
-    block = QuantumCircuit(2)
-    for _ in range(50):
-        block.cx(0, 1)
-    gate = block.to_gate()
+    # Encode the CX count in base 16. Each named block applies the preceding
+    # block 16 times, so QASM and QPY can reuse definitions at every boundary.
     circuit = QuantumCircuit(2, 1 if measured else 0)
-    score -= int(measured)
-    for _ in range(score // 100):
-        circuit.append(gate, [0, 1])
-    for _ in range(score % 100):
+    pairs, remainder = divmod(score - int(measured), 2)
+    pairs, singles = divmod(pairs, 16)
+    for _ in range(singles):
+        circuit.cx(0, 1)
+    block = QuantumCircuit(2, name="pair1")
+    for _ in range(16):
+        block.cx(0, 1)
+    level = 1
+    while pairs:
+        pairs, digit = divmod(pairs, 16)
+        gate = block.to_gate()
+        for _ in range(digit):
+            circuit.append(gate, [0, 1])
+        if pairs:
+            level += 1
+            block = QuantumCircuit(2, name=f"pair{level}")
+            for _ in range(16):
+                block.append(gate, [0, 1])
+    if remainder:
+        circuit.z(0)
+    if measured:
+        circuit.measure(0, 0)
+    return circuit
+
+
+def _qpy_workload(score, *, measured=False):
+    """QPY preserves MCX as an atomic gate with weight 4**num_controls."""
+    from qiskit import QuantumCircuit
+    from qiskit.circuit.library import MCXGate
+
+    circuit = QuantumCircuit(8, int(measured))
+    remaining = score - int(measured)
+    for controls in range(7, 2, -1):
+        count, remaining = divmod(remaining, 4**controls)
+        gate = MCXGate(controls)
+        for _ in range(count):
+            circuit.append(gate, range(controls + 1))
+    for _ in range(remaining):
         circuit.z(0)
     if measured:
         circuit.measure(0, 0)
@@ -246,8 +278,9 @@ def test_live_circuit_admission_success_and_failure(
     state_limit = live_configuration[2][0]
     enterprise = state_limit == BOUNDARIES['enterprise'][0]
     limit = ((100_000 if enterprise else 10_000) if adapter == 'circuit_compressor'
-             else (25_000 if enterprise else 2_500))
-    circuit = _circuit_workload(limit + extra, measured=capability == 'counts')
+             else (8_388_608 if enterprise else 32_768))
+    workload = _qpy_workload if form == 'qpy' else _circuit_workload
+    circuit = workload(limit + extra, measured=capability == 'counts')
     error_type = {'feasibility': FeasibilityExecutionError,
                   'circuit_compressor': CircuitCompressionExecutionError}.get(adapter, PollingException)
     with _circuit_submission(adapter, circuit, live_configuration, monkeypatch,
