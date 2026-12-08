@@ -66,7 +66,7 @@ does not count as a successful licensing rejection.
 
 | Adapter / supplied circuit | Free | Enterprise |
 |---|---:|---:|
-| Simulator, Quantum I/O evolution, Feasibility evolution | 2,500 | 25,000 |
+| Simulator, Quantum I/O evolution, Feasibility evolution | 32,768 | 8,388,608 |
 | Circuit Compressor | 10,000 | 100,000 |
 
 Native gates weigh their arity (1/2/3). The fixed catalog is `u`, `p`, `rx`,
@@ -87,8 +87,9 @@ There are 24 circuit cases: exact-limit success and one-over rejection for each
 of nine Simulator capability/transport combinations and three other adapters.
 Simulator uses the standard preset, including for Enterprise accounts, exercising
 plan-based allowances independently of resource-tier selection. The adapter's
-own tests also cover XLarge authorization. Fixtures use cancelling gates on two
-qubits, keeping execution cheap while testing admission before optimization.
+own tests also cover XLarge authorization. QASM fixtures reuse named blocks of CX gates on two qubits.
+Simulator QPY fixtures use atomic multi-controlled X gates on up to eight qubits.
+Run against adapter versions that implement the limits in the table.
 Three additional live cases use an entangled three-qubit circuit to check that
 `max_nnz=0` retains the full state, a cap of 2 triggers truncation, and a cap of
 2,000,000 reaches the core unchanged. Together with the state cases, this module

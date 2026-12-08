@@ -91,7 +91,7 @@ with this table. Limits are inclusive: a score equal to the limit is allowed.
 | Request workload | Free limit | Enterprise limit |
 |---|---:|---:|
 | Target state: Preparation (including entanglement), Quantum I/O, Feasibility | 49,152 | 20,971,520 |
-| Circuit: Simulator, or supplied evolution in Quantum I/O / Feasibility | 2,500 | 25,000 |
+| Circuit: Simulator, or supplied evolution in Quantum I/O / Feasibility | 32,768 | 8,388,608 |
 | Circuit: Circuit Compressor | 10,000 | 100,000 |
 
 If every applicable score fits Free, the request fits Free. Otherwise, it requires
@@ -152,8 +152,8 @@ For example, **1,000 H + 500 CX + 100 CCX** scores:
 1,000 × 1 + 500 × 2 + 100 × 3 = 2,300
 ```
 
-That fits Free for all circuit services. A score of **3,000** requires Enterprise
-for Simulator or supplied evolution, and fits Free for Circuit Compressor.
+That fits Free for all circuit services. A score of **20,000** fits Free for Simulator and supplied evolution.
+Circuit Compressor requires Enterprise for that score.
 
 Count the circuit **as submitted, before optimization**; cancelling gates still
 count. Serialization can change the operations: an RZZ sent in QPY scores 2,
