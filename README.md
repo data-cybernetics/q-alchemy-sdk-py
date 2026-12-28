@@ -199,6 +199,42 @@ qasm, summary = q_alchemy_as_qasm(zero, max_fidelity_loss=0.2,
 print(summary)
 ```
 
+### Structured state preparation
+
+Supply a state in the form your calculation already produces. The SDK sends a
+compact JSON request. The service converts it to sparse amplitudes and builds
+the initialization circuit. These examples require the preparation service
+version 0.5.0 or later and a configured `Q_ALCHEMY_API_KEY`.
+
+For coefficients in a solver's own order, pair each coefficient with its
+computational basis index. This example prepares `0.6 |101⟩ + 0.8i |010⟩`.
+
+```python
+from q_alchemy.initialize import ExplicitSubspace, SubspaceState, q_alchemy_as_qasm
+
+state = SubspaceState([0.6, 0.8j], ExplicitSubspace(3, [5, 2]))
+qasm, summary = q_alchemy_as_qasm(state, return_summary=True)
+print(qasm, summary["conversion"])
+```
+
+For a weighted Pauli sum, specify the reference state explicitly. The following
+action prepares `(|000⟩ + i |011⟩) / √2` without building the operator matrix.
+
+```python
+from q_alchemy.initialize import OperatorState, q_alchemy_as_qasm
+
+state = OperatorState({"I": 1, "0X1X": 1j}, "000", normalize=True)
+qasm = q_alchemy_as_qasm(state, max_fidelity_loss=1e-3)
+```
+
+You can also send determinants, CI coefficients, fermionic ladder products,
+a projected ground state, or a projected evolution of a reference state.
+See the [structured input guide](docs/structured-state-preparation.md) for
+basis ordering, conversion losses, resource limits and batching.
+Run [the example](examples/structured_state_preparation.py) without arguments
+to inspect request sizes offline. Add `--submit` to run the two service jobs.
+
+
 ### Qiskit Example
 
 ```python
@@ -339,9 +375,11 @@ lossless and leaves the approximation budget with QTucker.
   SciPy conversion, including indices above 64 bits. SciPy inputs skip the density
   check, combine duplicate coordinates and remove exact zeros before serialization.
   Zero states and nonfinite sparse amplitudes are rejected before submission.
-- Mixed batches are split into at most two service jobs, one per representation;
-  returned circuits and summaries follow the original input order. Each job uses
-  the usual cleanup policy and timeout. If either job fails, the call raises.
+- Structured recipes travel as versioned JSON. The service evaluates the recipe
+  and checks the resolved sparse state before circuit synthesis.
+- Mixed batches are split into groups by representation and storage dtype.
+  Returned circuits and summaries follow the original input order. Each job uses
+  the usual cleanup policy and timeout. If a group fails, the call raises.
   Uniform batches still use one job; parallel option sets share one serialization.
 
 Sparse JSON requires a preparation adapter that supports the State wire format.

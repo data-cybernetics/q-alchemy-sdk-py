@@ -19,7 +19,7 @@ from qiskit.quantum_info.states.statevector import Statevector
 from scipy.sparse import issparse, sparray
 
 from q_alchemy.initialize import (
-    BatchPartialFailure, q_alchemy_as_qasm, create_client, OptParams, q_alchemy_as_qasm_parallel_states,
+    StructuredState, State, BatchPartialFailure, q_alchemy_as_qasm, create_client, OptParams, q_alchemy_as_qasm_parallel_states,
 )
 
 
@@ -31,7 +31,7 @@ class QAlchemyInitialize(Instruction):
     """
 
     def __init__(self,
-                 params: Statevector | List[complex] | np.ndarray | sparray,
+                 params: StructuredState | State | Statevector | List[complex] | np.ndarray | sparray,
                  label=None,
                  opt_params: dict | OptParams | None = None):
         """
@@ -66,7 +66,9 @@ class QAlchemyInitialize(Instruction):
 
             See ``OptParams`` for the rest.
         """
-        if issparse(params):
+        if isinstance(params, (State, StructuredState)):
+            num_qubits = params.num_qubits
+        elif issparse(params):
             params = params.copy()
             num_qubits = int(np.ceil(np.log2(params.shape[0]*params.shape[1])))
         elif isinstance(params, (Statevector, List, np.ndarray)):
@@ -123,14 +125,14 @@ class QAlchemyInitialize(Instruction):
             qc.global_phase = summary["global_phase"] #n.b. this is zero if use_qasm3
         self.definition = qc
 
-def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np.ndarray | sparray] | sparray,
+def qiskit_batch_initialize(state_vectors: list[StructuredState | State | Statevector | List[complex] | np.ndarray | sparray] | sparray,
                          labels: list[str] = [],
                          opt_params: dict | OptParams | None = None) -> list[Gate]:
     """
     Submit a batch of state vectors to QAlchemy, and return a list of initialization Gates.
 
     Args:
-        state_vectors (list[Statevector | List[complex] | np.ndarray]): A list of states.
+        state_vectors (list[StructuredState | State | Statevector | List[complex] | np.ndarray]): A list of states.
         labels (list[str]): A list of gate labels. Defaults to [], in which case gates will be named automatically.
         opt_params (dict | OptParams | None): Optional parameters; see OptParams for details.
 
@@ -143,7 +145,7 @@ def qiskit_batch_initialize(state_vectors: list[Statevector | List[complex] | np
     """
     if isinstance(state_vectors, List):
         # avoid expanding sparse matrices!
-        params = [(sv if issparse(sv) else np.asarray(sv, dtype=complex)) for sv in state_vectors]
+        params = [(sv if issparse(sv) or isinstance(sv, (State, StructuredState)) else np.asarray(sv, dtype=complex)) for sv in state_vectors]
         num_states = len(params)
     elif issparse(state_vectors):
         params = state_vectors

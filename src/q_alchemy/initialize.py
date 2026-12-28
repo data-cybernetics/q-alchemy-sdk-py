@@ -35,6 +35,10 @@ from q_alchemy.job_submission import submit_with_retry
 from q_alchemy.utils import nonnegative_integer
 from q_alchemy.pyarrow_data import convert_sparse_coo_to_arrow
 from q_alchemy.quantum_io_contract import State
+from q_alchemy.structured import (
+    StructuredState, ExplicitSubspace, ParticleNumberSubspace, ExcitationSubspace,
+    SubspaceState, DeterminantState, OperatorState, FermionicState, GroundState, EvolvedState,
+)
 
 # 1MB state vectors (16 bytes/amplitude * 2**16 amplitudes = 1048576 bytes)
 USE_INLINE_STATE_NUM_QUBITS = 16  # compatibility constant
@@ -495,6 +499,20 @@ def find_processing_step(client, processing_name):
         return step
 
 
+def _require_structured_step(client, name):
+    """Refuse older adapters before uploading a recipe or submitting a batch."""
+    step = find_processing_step(client, name)
+    version = _release_version(step.processing_step_hco.version)
+    if version is None or version < Version("0.5.0"):
+        raise RuntimeError(f"Structured states require {name} version 0.5.0 or later")
+
+
+def _check_structured_target(client, options, payload):
+    if options.use_research_function is None:
+        name = "build_initialization_circuit_inline" if _fits_inline(payload) else "build_initialization_circuit"
+        _require_structured_step(client, name)
+
+
 def _enable_batch_partial_results(step, parameters: dict) -> None:
     """Only send the option when the selected batch step advertises it."""
     _require_batch_partial_results(step)
@@ -752,13 +770,16 @@ def run_job(job: Job, opt_params: OptParams, timeout_s: float, *, expected_state
 
 
 def q_alchemy_as_qasm(
-        state_vector: State | List[complex] | np.ndarray | sparse.sparray,
+        state_vector: StructuredState | State | List[complex] | np.ndarray | sparse.sparray,
         opt_params: dict | OptParams | None = None,
         client: httpx.Client | None = None,
         return_summary=False,
         **kwargs
 ) -> str | Tuple[str, dict]:
     """Prepare a state through the service.
+
+    StructuredState recipes are transmitted as JSON and resolved by the
+    preparation service. A bare operator needs an explicit reference.
 
     With ``return_summary=True``, AUTO's ``fidelity_requirement_met`` reports
     QTucker's decision independently of execution ``status``. False means best
@@ -777,12 +798,14 @@ def q_alchemy_as_qasm(
 
 
 def _q_alchemy_as_qasm(
-        state_vector: State | List[complex] | np.ndarray | sparse.sparray,
+        state_vector: StructuredState | State | List[complex] | np.ndarray | sparse.sparray,
         opt_params: OptParams,
         client: httpx.Client,
         return_summary: bool,
 ) -> str | Tuple[str, dict]:
     payload, _ = _prepare_statevector(state_vector, legacy_sparse_transport=opt_params.legacy_sparse_transport)
+    if isinstance(state_vector, StructuredState):
+        _check_structured_target(client, opt_params, payload)
     return _run_prepared_statevector(payload, opt_params, client, return_summary)
 
 
@@ -843,12 +866,17 @@ def _require_one_state(shape) -> None:
 
 def _state_row(state_vector):
     """Validate width and choose a transport representation once per state."""
+    if isinstance(state_vector, StructuredState):
+        return state_vector
     if isinstance(state_vector, State):
         if state_vector.num_qubits < 1:
             raise ValueError("Preparation requires at least one qubit")
         if state_vector.indices is not None:
             return state_vector
         state_vector = np.asarray(state_vector.amplitudes, dtype=state_vector.dtype)
+    if (hasattr(state_vector, "label_iter") or hasattr(state_vector, "to_label")
+            or type(state_vector).__name__ in ("PauliProduct", "PauliHamiltonian", "PauliOperator")):
+        raise TypeError("Wrap the operator in OperatorState with an explicit reference")
     if sparse.issparse(state_vector):
         _require_one_state(state_vector.shape)
         row = sparse.coo_matrix(state_vector.reshape(1, -1))
@@ -869,11 +897,11 @@ def _state_row(state_vector):
 
 
 def _row_qubits(row):
-    return row.num_qubits if isinstance(row, State) else int(row.shape[1]).bit_length() - 1
+    return row.num_qubits if isinstance(row, (State, StructuredState)) else int(row.shape[1]).bit_length() - 1
 
 
 def _sparse_wire_rows(matrix):
-    if isinstance(matrix, State):
+    if isinstance(matrix, (State, StructuredState)):
         return [matrix.to_dict()]
     if isinstance(matrix, list):
         return [state for row in matrix for state in _sparse_wire_rows(row)]
@@ -897,6 +925,9 @@ def _transport_data(matrix, *, legacy_sparse_transport=False):
     if isinstance(matrix, np.ndarray):
         return matrix
     if legacy_sparse_transport:
+        if isinstance(matrix, StructuredState) or (
+                isinstance(matrix, list) and any(isinstance(x, StructuredState) for x in matrix)):
+            raise ValueError("Structured states require JSON. Disable legacy_sparse_transport.")
         if isinstance(matrix, (State, list)):
             rows = matrix if isinstance(matrix, list) else [matrix]
             converted = []
@@ -952,7 +983,7 @@ def _run_prepared_statevector(
     return qasm
 
 
-def q_alchemy_as_qasm_parallel(state_vector: State | List[complex] | np.ndarray | sparse.sparray,
+def q_alchemy_as_qasm_parallel(state_vector: StructuredState | State | List[complex] | np.ndarray | sparse.sparray,
                                 opt_params: List[dict | OptParams], client: httpx.Client | None = None,
                                 return_summary=False, *, max_workers: int = 4):
     """Run option sets concurrently, preserving order and propagating failures.
@@ -978,6 +1009,8 @@ def q_alchemy_as_qasm_parallel(state_vector: State | List[complex] | np.ndarray 
         payload, inline_payload = prepared[opt.legacy_sparse_transport]
         worker_client = client if client is not None else create_client(opt)
         try:
+            if isinstance(matrix, StructuredState):
+                _check_structured_target(worker_client, opt, payload)
             return _run_prepared_statevector(
                 payload, opt, worker_client, return_summary, inline_payload
             )
@@ -997,7 +1030,7 @@ def q_alchemy_as_qasm_parallel(state_vector: State | List[complex] | np.ndarray 
 
 
 def q_alchemy_as_qasm_parallel_states(
-        state_vector: List[State | List[complex] | np.ndarray | sparse.sparray] | sparse.sparray,
+        state_vector: List[StructuredState | State | List[complex] | np.ndarray | sparse.sparray] | sparse.sparray,
         opt_params: dict | OptParams,
         client: httpx.Client | None = None,
         return_summary=False,
@@ -1034,12 +1067,12 @@ def q_alchemy_as_qasm_parallel_states(
 
 
 def _q_alchemy_as_qasm_parallel_states(
-        state_vector: List[State | List[complex] | np.ndarray | sparse.sparray] | sparse.sparray,
+        state_vector: List[StructuredState | State | List[complex] | np.ndarray | sparse.sparray] | sparse.sparray,
         opt_params: OptParams,
         client: httpx.Client,
         return_summary: bool,
 ) -> list[str] | tuple[list[str], list[dict]]:
-    # A file has one representation. Split mixed batches into at most two
+    # A file has one representation. Split mixed batches into compatible
     # groups, then restore the caller's order. Sparse rows never become dense.
     groups = [
         (indices, _transport_data(matrix, legacy_sparse_transport=opt_params.legacy_sparse_transport))
@@ -1048,6 +1081,13 @@ def _q_alchemy_as_qasm_parallel_states(
     # Check before anything is uploaded. configure_job checks too, but only after
     # the upload: a refusal there leaves the states in the account, and in a
     # mixed batch an earlier group's job has already run and used quota.
+    for indices, data in groups:
+        first = data[0] if isinstance(data, list) else data
+        if isinstance(first, dict) and first.get("representation") == "structured":
+            if len(indices) > 1:
+                _require_structured_step(client, "build_initialization_circuits")
+            elif opt_params.use_research_function is None:
+                _require_structured_step(client, "build_initialization_circuit")
     if opt_params.partial_results and any(len(indices) > 1 for indices, _ in groups):
         _require_batch_partial_results(find_processing_step(client, "build_initialization_circuits"))
     qasm_results = [None] * sum(len(indices) for indices, _ in groups)
@@ -1085,8 +1125,11 @@ def _batch_state_groups(state_vector):
         if width is not None and _row_qubits(row) != width:
             raise ValueError("All states in a batch must have the same width")
         width = _row_qubits(row)
-        is_sparse = sparse.issparse(row) or isinstance(row, State)
-        key = (is_sparse, row.dtype if isinstance(row, State) else row.dtype.name)
+        if isinstance(row, StructuredState):
+            key = (True, "structured")
+        else:
+            is_sparse = sparse.issparse(row) or isinstance(row, State)
+            key = (is_sparse, row.dtype if isinstance(row, State) else row.dtype.name)
         indices, selected = groups.setdefault(key, ([], []))
         indices.append(index)
         selected.append(row)
@@ -1096,7 +1139,10 @@ def _batch_state_groups(state_vector):
         if not indices:
             continue
         if is_sparse:
-            matrix = selected if any(isinstance(row, State) for row in selected) else sparse.vstack(selected, format="coo")
+            if any(isinstance(row, (State, StructuredState)) for row in selected):
+                matrix = selected
+            else:
+                matrix = sparse.vstack(selected, format="coo")
         elif isinstance(state_vector, np.ndarray) and state_vector.ndim == 2 and len(indices) == len(rows):
             matrix = state_vector  # Do not copy an already dense batch.
         else:
