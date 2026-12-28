@@ -501,10 +501,15 @@ def find_processing_step(client, processing_name):
 
 def _require_structured_step(client, name):
     """Refuse older adapters before uploading a recipe or submitting a batch."""
-    step = find_processing_step(client, name)
-    version = _release_version(step.processing_step_hco.version)
-    if version is None or version < Version("0.5.0"):
-        raise RuntimeError(f"Structured states require {name} version 0.5.0 or later")
+    _check_recipe_version(find_processing_step(client, name), name, "0.5.0")
+
+
+def _check_recipe_version(step, name, minimum):
+    """Check the actual selected (including pinned) step before any upload."""
+    selected = getattr(step, "processing_step_hco", None)
+    version = _release_version(getattr(selected, "version", ""))
+    if version is None or version < Version(minimum):
+        raise RuntimeError(f"Structured states require {name} version {minimum} or later")
 
 
 def _check_structured_target(client, options, payload):

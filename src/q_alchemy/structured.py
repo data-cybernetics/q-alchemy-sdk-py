@@ -1,4 +1,4 @@
-"""Portable recipes for the state-preparation service.
+"""Portable targets for initialization, Quantum I/O and Feasibility.
 
 Construction snapshots numeric input. Basis generation, operator actions and
 projected solves run on the worker. No optional framework is imported here.
@@ -14,8 +14,6 @@ import re
 
 import numpy as np
 from scipy import sparse
-
-from .quantum_io_contract import PauliObservable, State
 
 
 def _int(value, name, minimum=0):
@@ -112,7 +110,7 @@ class ExcitationSubspace(_Space):
 
 @dataclass(frozen=True)
 class StructuredState:
-    """An explicit, versioned state recipe accepted by initialization methods."""
+    """A versioned recipe for initialization and experiment targets."""
 
     num_qubits: int
     _recipe: dict
@@ -123,15 +121,45 @@ class StructuredState:
         for depth in range(8):
             if not isinstance(node, dict):
                 raise ValueError("Invalid structured recipe")
-            if depth and node.get("kind") == "convert":
+            kind = node.get("kind")
+            if kind not in ("basis", "subspace", "determinants", "spins", "pauli",
+                            "fermionic", "ground", "evolved", "convert"):
+                raise ValueError("Unknown structured state kind")
+            if ("reference" in node) != (kind in ("pauli", "fermionic", "evolved", "convert")):
+                raise ValueError("Invalid structured state reference")
+            if depth and kind == "convert":
                 raise ValueError("Apply with_conversion once to the final state")
             if "reference" not in node:
                 return
             node = node["reference"]
         raise ValueError("Structured state recipes support up to eight levels")
 
+    @property
+    def representation(self):
+        return "structured"
+
+    @staticmethod
+    def from_dict(data):
+        """Restore a v1 recipe without evaluating it or expanding its basis."""
+        if (set(data) != {"representation", "version", "recipe", "num_qubits"}
+                or data["representation"] != "structured"
+                or type(data["version"]) is not int or data["version"] != 1):
+            raise ValueError("Expected a version 1 structured state")
+        n = _width(data["num_qubits"])
+        recipe = data["recipe"]
+        # Check nesting before descending, then use the public constructors
+        # to enforce the same checks as a new experiment, without a solve.
+        StructuredState(n, recipe)
+        try:
+            target = _restore(n, recipe)
+        except (KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
+            raise ValueError("Malformed structured target") from exc
+        if target._recipe != recipe:
+            raise ValueError("Unexpected fields or noncanonical structured target")
+        return target
+
     def to_dict(self):
-        return dict(representation="structured", version=1, num_qubits=self.num_qubits,
+        return dict(representation=self.representation, version=1, num_qubits=self.num_qubits,
                     recipe=deepcopy(self._recipe))
 
     def with_conversion(self, *, normalize=False, amplitude_tolerance=0.0, max_nnz=None):
@@ -200,6 +228,8 @@ def _items(terms):
 
 
 def _terms(operator, n, *, fermionic=False):
+    from .quantum_io_contract import PauliObservable
+
     width = getattr(operator, "register_length" if fermionic else "num_qubits", n)
     if width != n:
         raise ValueError("Operator and state widths disagree")
@@ -242,6 +272,8 @@ def _terms(operator, n, *, fermionic=False):
 
 
 def _reference(value):
+    from .quantum_io_contract import State
+
     if isinstance(value, StructuredState):
         return value.num_qubits, value._recipe
     if isinstance(value, str):
@@ -366,3 +398,45 @@ class EvolvedState(StructuredState):
             raise ValueError("Reference and subspace widths disagree")
         super().__init__(n, dict(kind="evolved", **_projection(operator, subspace, mode),
                                  reference=ref, time=_real(time, "time")))
+
+
+def _restore_space(n, spec):
+    kind = spec["kind"]
+    if kind == "explicit":
+        return ExplicitSubspace(n, (int(label) for label in spec["indices"]))
+    if kind == "particles":
+        return ParticleNumberSubspace(n, spec["count"])
+    if kind == "excitations":
+        return ExcitationSubspace(n, spec["radius"], int(spec["reference"]),
+                                  active_qubits=spec["active"], bath_qubits=spec["bath"])
+    raise ValueError("Unknown subspace kind")
+
+
+def _restore(n, node):
+    kind = node["kind"]
+    if kind == "basis":
+        return StructuredState(n, dict(kind="basis", index=_mask(int(node["index"]), n)))
+    if kind == "subspace":
+        return SubspaceState(node["amplitudes"], _restore_space(n, node["space"]))
+    if kind in ("ground", "evolved"):
+        space = _restore_space(n, node["space"])
+        if kind == "ground":
+            return GroundState(node["terms"], space, mode=node["mode"], seed=node["seed"],
+                               tolerance=node["tolerance"], maxiter=node["maxiter"])
+        return EvolvedState(node["terms"], _restore(n, node["reference"]),
+                            node["time"], space, mode=node["mode"])
+
+    options = _options(node["normalize"], node["max_nnz"])
+    if kind == "determinants":
+        return DeterminantState(n, ((int(i), c) for i, c in node["terms"]), **options)
+    if kind == "spins":
+        if n % 2:
+            raise ValueError("Spin masks require an even number of qubits")
+        terms = (((int(a), int(b)), c) for (a, b), c in node["terms"])
+        return DeterminantState.from_spin_masks(
+            n // 2, terms, ordering=node["ordering"], **options)
+    reference = _restore(n, node["reference"])
+    if kind == "convert":
+        return reference.with_conversion(amplitude_tolerance=node["tolerance"], **options)
+    action = {"pauli": OperatorState, "fermionic": FermionicState}[kind]
+    return action(node["terms"], reference, **options)

@@ -174,3 +174,37 @@ times the sum of absolute coefficients by 10,000.
 Set `max_nnz` on an operator or determinant to limit distinct destinations
 during accumulation, including those that later cancel. On `with_conversion`
 it limits retained support. These inputs do not override service limits.
+
+## Use a target in Quantum I/O or Feasibility
+
+SDK 0.7.0 exports the same constructors from `q_alchemy` and
+`q_alchemy.initialize`. Pass the result directly to `QuantumExperiment`.
+
+```python
+from q_alchemy import OperatorState, QuantumExperiment
+
+target = OperatorState({"I": 1, "0X1X": 1j}, "00", normalize=True)
+experiment = QuantumExperiment(target=target)
+saved = experiment.to_json()
+assert QuantumExperiment.from_json(saved).to_dict() == experiment.to_dict()
+```
+
+The [two-service example](../examples/structured_experiments.py) shows
+preflight and assessment. Each service receives the original recipe,
+including any nested ground state. The step version is checked before
+upload, including when pinned. Quantum I/O requires 0.9.0+ and Feasibility
+requires 0.3.0+. Existing dense and sparse experiments have no new version
+check. The recipe has its own version inside the existing experiment envelope.
+
+To use a local solver adapter, call `State.structured(adapter)`. This calls
+its `to_sparse()` locally and transfers only its indices, width and values.
+Passing a native QTucker object through this path also evaluates it locally.
+Choose an SDK constructor to run the calculation on the worker instead.
+`State.structured(operator, reference="00", normalize=True)` also supports
+a Pauli action with an explicit reference.
+
+Quantum I/O returns `report.preparation.metadata["conversion"]`. The
+Feasibility trace includes `assessment.execution_trace["experiment_summary"]["target_conversion"]`.
+Check the final `nnz` before interpreting resource costs. Each job has its
+own conversion. A projected evolution describes a fixed initial state and
+is independent of the experiment’s optional evolution circuit.

@@ -662,6 +662,40 @@ you explicitly want to preserve the complete PineXQ execution lineage.
 > `QuantumIOJob.removed` is `True`. Use `remove_data=False` if you need to inspect the Job
 > afterwards.
 
+#### Structured targets for Quantum I/O and Feasibility
+
+Pass the same target used for initialization to `QuantumExperiment`.
+The SDK sends a compact recipe to each service. The worker converts
+it once per job and reuses the resulting sparse amplitudes. The two
+calls below submit separate jobs and require a configured API key.
+
+```python
+from q_alchemy import (
+    DeterminantState, FeasibilityRequest, FeasibilityService, QuantumExperiment,
+    QuantumIOService, SolutionCriteria,
+)
+
+target = DeterminantState(4, [((0, 1), 0.6), ((2, 3), 0.8j)])
+experiment = QuantumExperiment(target=target)
+request = FeasibilityRequest(
+    criteria=SolutionCriteria.common(min_final_state_fidelity=0.999),
+)
+
+with QuantumIOService() as service:
+    report = service.preflight(experiment).result()
+    print(report.preparation.metadata["conversion"])
+
+with FeasibilityService() as service:
+    assessment = service.analyze(experiment, request).result()
+    print(assessment.recommendation.compute.value)
+```
+
+Use Quantum I/O step 0.9.0+ and Feasibility step 0.3.0+ for these inputs.
+See the [structured input guide](docs/structured-state-preparation.md)
+for projected states, CI, operator actions and conversion limits.
+Run `python examples/structured_experiments.py` to preview the request
+offline. Add `--submit` to run both jobs.
+
 #### Preflight
 
 Preflight is the simplest Quantum I/O workflow. It prepares the target state and, by
@@ -885,6 +919,9 @@ target; the hosted workflow replaces manual QASM/observable/fit handoffs.
 The SDK requires no private Quantum I/O or QTucker package locally.
 
 ### Choosing classical or quantum execution with feasibility
+
+Feasibility accepts the same [structured experiment targets](#structured-targets-for-quantum-io-and-feasibility)
+as Quantum I/O, including subspace coefficients and projected calculations.
 
 The feasibility API is a separate hosted service. The SDK is only its remote client: it
 uploads a `QuantumExperiment` and a portable `FeasibilityRequest`, submits one PineXQ

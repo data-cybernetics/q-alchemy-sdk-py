@@ -8,6 +8,15 @@ Each release on GitHub has fuller notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### Added
+
+- Structured Quantum I/O and Feasibility experiment targets, offline JSON
+  round trips, package-level constructors and a two-service example.
+- Pre-upload checks for Quantum I/O 0.9.0+ and Feasibility 0.3.0+ when
+  submitting structured targets.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added
@@ -363,7 +372,8 @@ state-preparation service, so you can upgrade when convenient.
   (#53).
 - Reworked example notebooks (#50). The README uses `uv` for setup.
 
-[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/data-cybernetics/q-alchemy-sdk-py/compare/v0.5.1...v0.5.2

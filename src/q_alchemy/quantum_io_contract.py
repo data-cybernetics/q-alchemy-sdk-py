@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from q_alchemy.utils import nonnegative_integer
 
+from .structured import OperatorState, StructuredState, SubspaceState
 from ._state_dtype import amplitude_array, SUPPORTED_DTYPES
 
 SCHEMA_VERSION = 3
@@ -152,7 +153,7 @@ class PortablePauliSum:
 class State:
     """Portable target state.
 
-    Use :meth:`dense` or :meth:`sparse`; users never need to supply the wire
+    Use :meth:`dense`, :meth:`sparse` or :meth:`structured`; users never need to supply the wire
     discriminator manually. Floating array dtype is retained; lists can
     select float32/float64/complex64/complex128 with ``dtype``. Legacy wire
     payloads without dtype decode as complex128.
@@ -247,7 +248,33 @@ class State:
         return data
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "State":
+    def structured(
+        cls, source: Any, *, reference: Any = None, normalize: bool = False,
+        amplitude_tolerance: float = 0.0, max_nnz: int | None = None,
+    ) -> StructuredState:
+        """Keep SDK recipes compact or snapshot a local sparse adapter once."""
+        if reference is not None:
+            target = OperatorState(source, reference)
+        elif isinstance(source, StructuredState):
+            target = source
+        elif isinstance(source, Mapping):
+            target = StructuredState.from_dict(source)
+        elif callable(getattr(source, "to_sparse", None)) or (
+            isinstance(source, tuple) and len(source) == 3
+        ) or hasattr(source, "n_qubits"):
+            target = SubspaceState.from_sparse(source)
+        else:
+            raise TypeError("Use an SDK structured state, sparse triplet or to_sparse() adapter")
+        if normalize is False and amplitude_tolerance == 0 and max_nnz is None:
+            return target
+        return target.with_conversion(
+            normalize=normalize, amplitude_tolerance=amplitude_tolerance, max_nnz=max_nnz,
+        )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> State | StructuredState:
+        if data.get("representation") == "structured":
+            return StructuredState.from_dict(data)
         if "dtype" in data and (not isinstance(data["dtype"], str) or data["dtype"] not in SUPPORTED_DTYPES):
             raise ValueError("Unsupported state dtype")
         representation = str(data["representation"])
@@ -544,13 +571,15 @@ class MeasurementPlan:
 class QuantumExperiment:
     """Portable quantum experiment; schema details are serialization-only."""
 
-    target: State
+    target: State | StructuredState
     evolution: Circuit | None = None
     evolution_qargs: tuple[int, ...] | None = None
     measurement_plan: MeasurementPlan = field(default_factory=MeasurementPlan)
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.target, (State, StructuredState)):
+            object.__setattr__(self, "target", State.structured(self.target))
         if self.evolution is None and self.evolution_qargs is not None:
             raise ValueError("evolution_qargs requires an evolution circuit")
         if self.evolution_qargs is not None:
