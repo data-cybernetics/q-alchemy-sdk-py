@@ -9,81 +9,249 @@ to the service. Inspect `state.to_dict()` to see the JSON data before submission
 
 ## Choose the input that matches your data
 
+Follow a link in the first column. Each example defines `state` independently
+and runs offline. To inspect the request, run `print(state.to_dict())`.
+To build a circuit, use the [submission example](#submit-and-interpret-a-result)
+with any of these states.
+
 | Available data | Constructor |
 | --- | --- |
-| Amplitudes and their computational indices | `SubspaceState(amplitudes, ExplicitSubspace(n, indices))` |
-| Solver occupations in coefficient order | `SubspaceState.from_occupations(amplitudes, occupations, num_qubits=n)` |
-| Fixed-particle coefficients in increasing basis order | `SubspaceState(amplitudes, ParticleNumberSubspace(n, k))` |
-| Determinant expansion | `DeterminantState(n, determinants)` |
-| Split alpha and beta masks or CI matrix | `DeterminantState.from_spin_masks` or `.from_ci` |
-| Weighted Pauli or ladder products acting once | `OperatorState` or `FermionicState` |
-| Lowest eigenstate in a selected basis | `GroundState` |
-| One projected unitary action | `EvolvedState` |
+| [1. Amplitudes and their computational indices](#1-explicit-indices) | `SubspaceState` with `ExplicitSubspace` |
+| [2. Solver occupations in coefficient order](#2-solver-occupations) | `SubspaceState.from_occupations` |
+| [3. Fixed-particle coefficients in increasing basis order](#3-fixed-particle-number) | `SubspaceState` with `ParticleNumberSubspace` |
+| [4. Determinant expansion](#4-determinant-expansion) | `DeterminantState` |
+| [5. Split alpha and beta masks or CI matrix](#5-spin-masks-or-a-ci-matrix) | `DeterminantState.from_spin_masks` or `.from_ci` |
+| [6. Weighted Pauli or ladder products acting once](#6-pauli-or-fermionic-actions) | `OperatorState` or `FermionicState` |
+| [7. Lowest eigenstate in a selected basis](#7-projected-ground-state) | `GroundState` |
+| [8. One projected unitary action](#8-projected-evolution) | `EvolvedState` |
 
-If you already have a final vector, a NumPy vector, SciPy sparse vector or
-`State.sparse` remains sufficient. If you have only a Hamiltonian, choose a
-preparation rule. Applying it once and finding its ground state generally
-produce different targets.
+If you already have a final vector, you can still pass a NumPy vector,
+SciPy sparse vector or `State.sparse`. If you have a Hamiltonian, choose
+whether to apply it once (6), find a ground state (7) or evolve a reference (8).
 
-## Move coefficients from an external solver
+In a basis string, qubit 0 is the rightmost bit. The expected states below
+describe the normalized targets before circuit synthesis, up to global phase.
 
-A solver may return amplitudes in an order unrelated to the integer value of
-each bit string. Preserve row order. Qubit zero is the least significant bit.
-Binary strings place it at the right. In site-first occupation rows it comes first.
+### 1. Explicit indices
+
+Use this when you know the integer label of each nonzero amplitude.
+Keep the coefficients paired with their labels, even when the labels are unsorted.
+
+```python
+from q_alchemy.initialize import ExplicitSubspace, SubspaceState
+
+indices = [5, 2]
+amplitudes = [0.6, 0.8j]
+state = SubspaceState(amplitudes, ExplicitSubspace(3, indices))
+```
+
+**Expected state** — `0.6 |101⟩ + 0.8i |010⟩`. Index 5 takes the first
+coefficient and index 2 takes the second.
+
+### 2. Solver occupations
+
+Use this when the solver returns one occupation row per coefficient.
+Each row below lists qubits in the order `(q0, q1, q2)`.
 
 ```python
 from q_alchemy.initialize import SubspaceState
 
-occupations = [(0, 0, 1), (1, 1, 0)]
+occupations = [(1, 0, 0), (0, 1, 1)]
 state = SubspaceState.from_occupations(
-    [.6, .8j], occupations, num_qubits=3, invert=True,
+    [0.6, 0.8j], occupations, num_qubits=3,
 )
-assert state.to_dict()["recipe"]["space"]["indices"] == ["3", "4"]
+assert state.to_dict()["recipe"]["space"]["indices"] == ["1", "6"]
 ```
 
-Use `invert=True` only if a zero in the solver represents computational one.
-For a domain exposing `sites`, `dim` and `all_occupations()`, use
-`SubspaceState.from_domain(amplitudes, domain, invert=True)`. The SDK enumerates
-only those rows. It never allocates a vector of length 2**n to map them.
+**Expected state** — `0.6 |001⟩ + 0.8i |110⟩`. The first entry of each
+occupation row becomes the rightmost bit of the basis string.
 
-`SubspaceState.from_sparse(source)` accepts a triplet with `indices`, `values`
-and `n_qubits`, a tuple of these fields, or an adapter returning a triplet
-from `to_sparse()`. The adapter runs locally. Use unique integer labels or
-a two-dimensional uint64 array of words, most significant word first.
-For sparse states with existing SDK metadata and dtype, pass `State.sparse`
-directly. Structured coefficients use double-precision complex arithmetic.
+Use `invert=True` only if the solver uses zero for computational one.
+A solver domain exposing `sites`, `dim` and `all_occupations()` can be passed
+to `SubspaceState.from_domain(amplitudes, domain, invert=True)` for that
+convention. The SDK enumerates only the supplied rows.
 
-## Determinants and fermionic products
+### 3. Fixed particle number
+
+Use this when the coefficients cover **every** configuration with a fixed
+particle count in increasing integer order. For three qubits and one particle,
+the labels are 1, 2 and 4, corresponding to `001`, `010` and `100`.
+
+```python
+from q_alchemy.initialize import ParticleNumberSubspace, SubspaceState
+
+space = ParticleNumberSubspace(3, 1)
+state = SubspaceState([0.6, 0.0, 0.8], space)
+```
+
+**Expected state** — `0.6 |001⟩ + 0.8 |100⟩`. The zero reserves the slot
+for `010`. If your solver omits that slot, use [explicit indices](#1-explicit-indices).
+
+### 4. Determinant expansion
+
+Use this when each term lists occupied spin orbitals. Orbitals are numbered
+from zero, and the tuple for each determinant must be strictly increasing.
+
+```python
+from q_alchemy.initialize import DeterminantState
+
+determinants = [
+    ((0, 1), 0.6),
+    ((2, 3), 0.8j),
+]
+state = DeterminantState(4, determinants)
+```
+
+**Expected state** — `0.6 |0011⟩ + 0.8i |1100⟩`. The first argument counts
+spin orbitals. Each tuple can also be supplied as an integer or binary mask.
+
+### 5. Spin masks or a CI matrix
+
+These two inputs describe the same state. Both constructors take the
+number of **spatial** orbitals. Two spatial orbitals give four qubits.
+Each mask selects spatial orbitals for one spin species.
+
+**Separate alpha and beta masks.** In each pair, the alpha mask comes first.
+
+```python
+from q_alchemy.initialize import DeterminantState
+
+terms = [((1, 2), 0.6), ((2, 1), 0.8j)]
+state = DeterminantState.from_spin_masks(2, terms, ordering="interleaved")
+```
+
+**Configuration interaction (CI) matrix.** Supply the row and column masks
+in the order used by the solver. The two diagonal entries below correspond
+to the same mask pairs as above. Sparse CI matrices stay sparse.
 
 ```python
 from scipy.sparse import csr_matrix
-from q_alchemy.initialize import DeterminantState, FermionicState
+from q_alchemy.initialize import DeterminantState
 
-det = DeterminantState(4, [((0, 1), .6), ((2, 3), .8j)])
-spin = DeterminantState.from_spin_masks(
-    2, [((1, 2), .6), ((2, 1), .8j)], ordering="interleaved",
+coefficients = csr_matrix([[0.6, 0.0], [0.0, 0.8j]])
+state = DeterminantState.from_ci(
+    2, coefficients, alpha_masks=[1, 2], beta_masks=[2, 1],
+    ordering="interleaved",
 )
-ci = DeterminantState.from_ci(
-    2, csr_matrix([[.6, 0], [0, .8j]]), alpha_masks=[1, 2],
-    beta_masks=[2, 1], ordering="interleaved",
-)
-hopped = FermionicState({"+_2 -_0": 1}, "011")
 ```
 
-A determinant uses a binary mask, integer mask, or strictly increasing occupied
-spin-orbital positions. The split constructors take the number of spatial
-orbitals and produce twice as many qubits. CI rows are alpha and columns are
-beta. Supply the masks in the solver's order. Sparse CI matrices stay sparse.
-For split masks the input creation order is all alpha then all beta. In
-`blocked` order alpha occupies the low bits. In `interleaved` order alpha
-occupies even sites and beta odd sites, including the sign of the permutation.
+**Expected state for both** — `0.6 |1001⟩ − 0.8i |0110⟩`. The input assumes
+all alpha creation operators precede all beta operators. Interleaving assigns
+alpha to even sites and beta to odd sites. For the second term, putting
+alpha site 2 and beta site 1 into ascending order requires one swap, giving
+the minus sign. With `ordering="blocked"`, alpha occupies the low bits.
+If the solver already applied this sign, use its final computational labels
+with [explicit indices](#1-explicit-indices).
 
-The service uses Jordan–Wigner occupation encoding. A ladder string acts
-right to left. In the example removing orbital 0 and then occupying orbital
-2 gives `-|110⟩`. Forbidden products contribute zero. Equal destinations
-are summed before final filtering.
+### 6. Pauli or fermionic actions
 
-## Operator actions and projected calculations
+Use an explicit reference when applying an operator once. The result of
+the action determines the target amplitudes.
+
+**Pauli sum.** Apply the identity and a two-qubit flip to `|000⟩`, then
+normalize the sum.
+
+```python
+from q_alchemy.initialize import OperatorState
+
+state = OperatorState({"I": 1, "0X1X": 1j}, reference="000", normalize=True)
+```
+
+**Expected state** — `(|000⟩ + i |011⟩) / √2`. The indexed product
+`0X1X` flips qubits 0 and 1.
+
+**Fermionic ladder products.** Keep part of the reference and move a
+particle from orbital 0 to orbital 2 in the other term.
+
+```python
+from q_alchemy.initialize import FermionicState
+
+terms = {"+_0 -_0": 0.6, "+_2 -_0": 0.8}
+state = FermionicState(terms, reference="011")
+```
+
+**Expected state** — `0.6 |011⟩ − 0.8 |110⟩`. Operators act right to left.
+The first term counts occupation of orbital 0. In the second term, orbital
+1 remains occupied, giving a negative Jordan–Wigner sign. Forbidden products
+contribute zero. Contributions to the same destination are summed before filtering.
+
+### 7. Projected ground state
+
+Use this when you have a Hamiltonian and a basis in which to find its
+lowest-energy state. In the one-particle basis `|01⟩, |10⟩`, the product
+`XX` exchanges the two configurations.
+
+```python
+from q_alchemy.initialize import GroundState, ParticleNumberSubspace
+
+space = ParticleNumberSubspace(2, 1)
+hamiltonian = {"XX": -1.0}
+state = GroundState(hamiltonian, space, mode="csr")
+```
+
+**Expected state** — `(|01⟩ + |10⟩) / √2`, with energy `-1`. The symmetric
+combination is the lower-energy eigenvector of `-XX` in this basis.
+
+### 8. Projected evolution
+
+Use this when you know the initial state, generator, evolution time and
+allowed subspace. Start in `|01⟩` and evolve under `XX` for a time of π/4.
+
+```python
+from math import pi
+from q_alchemy.initialize import EvolvedState, ParticleNumberSubspace
+
+space = ParticleNumberSubspace(2, 1)
+state = EvolvedState({"XX": 1.0}, "01", pi / 4, space, mode="matrix_free")
+```
+
+**Expected state** — `(|01⟩ − i |10⟩) / √2`. The exponential gives
+`cos(t) |01⟩ − i sin(t) |10⟩`. The circuit initializes this particular
+output state. It does not implement the unitary on arbitrary inputs.
+
+## Submit and interpret a result
+
+After running any one of the eight examples, use its `state` in this call.
+Set `Q_ALCHEMY_API_KEY` first. This step submits a job to the preparation
+service (version 0.5.0 or later).
+
+```python
+from q_alchemy.initialize import q_alchemy_as_qasm
+
+qasm, summary = q_alchemy_as_qasm(state, return_summary=True, max_fidelity_loss=1e-3)
+print(qasm)
+print(summary["conversion"], summary["fidelity_loss"])
+```
+
+The SDK selects inline or file transport by serialized byte size.
+Legacy sparse Parquet cannot encode recipes. The option
+`legacy_sparse_transport=True` raises locally for these inputs.
+
+- All submitted targets must be normalized. Request `normalize=True` when
+  the result of an action or a determinant sum needs scaling. A zero state
+  fails. Use `with_conversion` once on the final target to remove amplitudes
+  of magnitude at or below the tolerance and optionally renormalize.
+- `summary["conversion"]` reports final `nnz`. A ground-state calculation
+  also reports `energy` and `residual` in the supplied operator's units.
+  A final conversion reports `norm_squared_before`, `discarded_weight` and
+  `amplitude_loss` (discarded weight divided by the pre-filter squared norm).
+  `fidelity_loss` estimates circuit synthesis loss against the retained
+  state. It excludes filtering loss and the physical subspace approximation.
+- Batch inputs must have equal width. The SDK groups compatible rows and
+  restores original order. An invalid recipe or failed solve rejects its
+  group before synthesis. Partial results apply to recoverable synthesis
+  failures only. Parallel option sets share serialization, with one solve
+  per service job.
+- Qiskit `QAlchemyInitialize` and `qiskit_batch_initialize` accept these
+  targets. For PennyLane use `QAlchemyStatePreparation` or
+  `pennylane_batch_initialize`. These are fixed target descriptions.
+  Tensor broadcasting and differentiation of recipes are unsupported.
+
+## Combine a ground state and an evolution
+
+Here the reference is itself a projected ground state. The final filter
+applies after evolution. Both targets have four qubits, so they can share
+a batch. The last code block in this section submits a hosted job.
 
 ```python
 from q_alchemy.initialize import (
@@ -120,43 +288,22 @@ target = kicked.with_conversion(amplitude_tolerance=1e-14, normalize=True)
   Available acceleration is selected automatically. Vectors of subspace
   dimension still consume memory in every mode.
 
-## Submit and interpret a result
-
 ```python
-from q_alchemy.initialize import q_alchemy_as_qasm, q_alchemy_as_qasm_parallel_states
+from q_alchemy.initialize import q_alchemy_as_qasm_parallel_states
 
-qasm, summary = q_alchemy_as_qasm(target, return_summary=True, max_fidelity_loss=1e-3)
-print(summary["conversion"], summary["fidelity_loss"])
 circuits, reports = q_alchemy_as_qasm_parallel_states(
     [action, target], {}, return_summary=True,
 )
 ```
 
-This snippet uses `target` and `action` from the previous section. Set
-`Q_ALCHEMY_API_KEY` before submission. Use preparation service 0.5.0 or
-later. The SDK selects inline or file transport by serialized byte size.
-Legacy sparse Parquet cannot encode recipes. The option
-`legacy_sparse_transport=True` raises locally for these inputs.
+## Import an existing sparse state
 
-- All submitted targets must be normalized. Request `normalize=True` when
-  the result of an action or a determinant sum needs scaling. A zero state
-  fails. Use `with_conversion` once on the final target to remove amplitudes
-  of magnitude at or below the tolerance and optionally renormalize.
-- `summary["conversion"]` reports final `nnz`. A ground-state calculation
-  also reports `energy` and `residual` in the supplied operator's units.
-  A final conversion reports `norm_squared_before`, `discarded_weight` and
-  `amplitude_loss` (discarded weight divided by the pre-filter squared norm).
-  `fidelity_loss` estimates circuit synthesis loss against the retained
-  state. It excludes filtering loss and the physical subspace approximation.
-- Batch inputs must have equal width. The SDK groups compatible rows and
-  restores original order. An invalid recipe or failed solve rejects its
-  group before synthesis. Partial results apply to recoverable synthesis
-  failures only. Parallel option sets share serialization, with one solve
-  per service job.
-- Qiskit `QAlchemyInitialize` and `qiskit_batch_initialize` accept these
-  targets. For PennyLane use `QAlchemyStatePreparation` or
-  `pennylane_batch_initialize`. These are fixed target descriptions.
-  Tensor broadcasting and differentiation of recipes are unsupported.
+`SubspaceState.from_sparse(source)` accepts a triplet with `indices`, `values`
+and `n_qubits`, a tuple of these fields, or an adapter returning a triplet
+from `to_sparse()`. The adapter runs locally. Use unique integer labels or
+a two-dimensional uint64 array of words, most significant word first.
+For sparse states with existing SDK metadata and dtype, pass `State.sparse`
+directly. Structured coefficients use double-precision complex arithmetic.
 
 ## Resource limits
 
@@ -177,7 +324,7 @@ it limits retained support. These inputs do not override service limits.
 
 ## Use a target in Quantum I/O or Feasibility
 
-SDK 0.7.0 exports the same constructors from `q_alchemy` and
+The SDK exports the same constructors from `q_alchemy` and
 `q_alchemy.initialize`. Pass the result directly to `QuantumExperiment`.
 
 ```python
