@@ -28,7 +28,7 @@ from q_alchemy.initialize import (
     BatchPartialFailure,
     OptParams,
     populate_opt_params,
-    q_alchemy_as_qasm,
+    StructuredState, q_alchemy_as_qasm,
     q_alchemy_as_qasm_parallel_states,
 )
 
@@ -222,6 +222,11 @@ class QAlchemyStatePreparation(Operation):
         self._hyperparameters = {
             "opt_params": _pennylane_opt_params(kwargs)
         }
+        if isinstance(state_vector, StructuredState):
+            if state_vector.num_qubits != len(qml.wires.Wires(wires)):
+                raise ValueError("Structured state width must match the supplied wires")
+            super().__init__(state_vector, wires=wires, **_id_kwargs(id, _OPERATION_ACCEPTS_ID))
+            return
         # check if the `state_vector` param is batched
         batched = len(qml.math.shape(state_vector)) > 1
 
@@ -263,13 +268,14 @@ class QAlchemyStatePreparation(Operation):
     @staticmethod
     def compute_decomposition(state_vector, wires, **hyperparameters):  # pylint: disable=arguments-differ
         opt_params = hyperparameters.get("opt_params", OptParams(basis_gates=["id", "rx", "ry", "rz", "cx"]))
-        shape = qml.math.shape(state_vector)
-        if len(shape) != 1 and not (issparse(state_vector) and shape[0] == 1):
-            raise ValueError(
-                "Broadcasting with QAlchemyStatePreparation is not supported. Please use the "
-                "qml.transforms.broadcast_expand transform to use broadcasting with "
-                "QAlchemyStatePreparation."
-            )
+        if not isinstance(state_vector, StructuredState):
+            shape = qml.math.shape(state_vector)
+            if len(shape) != 1 and not (issparse(state_vector) and shape[0] == 1):
+                raise ValueError(
+                    "Broadcasting with QAlchemyStatePreparation is not supported. Please use the "
+                    "qml.transforms.broadcast_expand transform to use broadcasting with "
+                    "QAlchemyStatePreparation."
+                )
         if opt_params.use_qasm3:
             warnings.warn("QASM3 not fully supported by pennylane_integration!")
         qasm, summary = q_alchemy_as_qasm(state_vector, opt_params, return_summary=True)

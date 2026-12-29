@@ -11,6 +11,10 @@ __path__ = extend_path(__path__, __name__)
 LOG = logging.getLogger(__name__)
 
 from .initialize import BatchPartialFailure, JobSetupError, q_alchemy_as_qasm
+from .structured import (
+    StructuredState, ExplicitSubspace, ParticleNumberSubspace, ExcitationSubspace,
+    SubspaceState, DeterminantState, OperatorState, FermionicState, GroundState, EvolvedState,
+)
 from .job_submission import JobSubmissionError
 from .simulator import (
     PlanLookupError,

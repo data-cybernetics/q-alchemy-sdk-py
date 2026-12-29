@@ -32,7 +32,9 @@ from pinexq.client.job_management import Job, enter_jma
 from pinexq.client.job_management.hcos import WorkDataLink
 from pinexq.client.job_management.model import InputDataSlotParameter, JobStates
 
-from q_alchemy.initialize import JobSetupError, create_client, create_job_rapidly, find_processing_step, from_name
+from q_alchemy.initialize import (
+    _check_recipe_version, JobSetupError, create_client, create_job_rapidly, find_processing_step, from_name,
+)
 from q_alchemy.performance_contract import PerformanceDiagnostics, PerformanceSpan
 from q_alchemy.quantum_io_compression_contract import (
     CircuitCompressionConfig,
@@ -453,6 +455,8 @@ class QuantumIOService:
                 )
 
         step = self._step(RUN_QUANTUM_EXPERIMENT_STEP)
+        if experiment.target.representation == "structured":
+            _check_recipe_version(step, RUN_QUANTUM_EXPERIMENT_STEP, "0.9.0")
         owned_inputs: list[_OwnedWorkData] = []
         job: Job | None = None
         try:

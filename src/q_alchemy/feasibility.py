@@ -16,7 +16,9 @@ from pinexq.client.job_management.hcos import WorkDataLink
 from pinexq.client.job_management.model import InputDataSlotParameter, JobStates
 
 from q_alchemy.feasibility_contract import FeasibilityReport, FeasibilityRequest, ResultScope
-from q_alchemy.initialize import create_client, create_job_rapidly, find_processing_step, from_name
+from q_alchemy.initialize import (
+    _check_recipe_version, create_client, create_job_rapidly, find_processing_step, from_name,
+)
 from q_alchemy.quantum_io import (
     IBMQuantumCredentials,
     _OwnedWorkData,
@@ -221,6 +223,8 @@ class FeasibilityService:
             raise TypeError("include_quantum_circuits must be a bool")
 
         step = self._step(ASSESS_FEASIBILITY_STEP)
+        if experiment.target.representation == "structured":
+            _check_recipe_version(step, ASSESS_FEASIBILITY_STEP, "0.3.0")
         owned_inputs: list[_OwnedWorkData] = []
         job: Job | None = None
         resolved_credentials = _coerce_ibm_credentials(credentials) or self._ibm_credentials
